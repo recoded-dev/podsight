@@ -36,7 +36,14 @@ use crate::{
 
 actions!(
     podsight,
-    [OpenDetails, CloseDetails, NextTab, PreviousTab, Search]
+    [
+        OpenDetails,
+        CloseDetails,
+        ClearLogs,
+        NextTab,
+        PreviousTab,
+        Search
+    ]
 );
 
 const KEY_CONTEXT: &str = "Cluster";
@@ -52,6 +59,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(KEY_CONTEXT)),
     ]);
     bind_in(cx, Some(KEY_CONTEXT), "secondary-f", Search);
+    // On Linux and Windows, a text field uses the same keys to delete. That
+    // only makes no sense in the details, where nothing can be edited.
+    for context in [KEY_CONTEXT, "Details > Input"] {
+        bind_in(cx, Some(context), "secondary-k", ClearLogs);
+    }
 }
 
 /// Ages and health depend on the time, not only on what the cluster sends.
@@ -927,6 +939,13 @@ impl Render for ClusterView {
                 }
             }))
             .on_action(cx.listener(|this, _: &Search, window, cx| this.search(window, cx)))
+            .on_action(cx.listener(|this, _: &ClearLogs, window, cx| {
+                let view = this.visible_details().cloned();
+                if !view.is_some_and(|view| view.update(cx, |view, cx| view.clear_logs(window, cx)))
+                {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
                 this.step_tab(this.tabs.len(), window, cx);

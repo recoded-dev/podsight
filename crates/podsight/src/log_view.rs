@@ -20,7 +20,7 @@ use podsight_core::{
     LogStream, PodDetails,
 };
 
-use crate::text::read_only_editor;
+use crate::{cluster_view::ClearLogs, text::read_only_editor};
 
 /// How far from the end, in pixels, still counts as the end. Rounding can cause
 /// a small difference.
@@ -43,8 +43,11 @@ pub struct LogView {
     /// Lines that arrived while the text had to keep still.
     held: LogLines,
     is_at_end: bool,
+    /// The user removed the lines before the ones on screen.
+    is_cleared: bool,
     scroll: f64,
     size: Size<Pixels>,
+    focus: FocusHandle,
     _scrolled: Subscription,
 }
 
@@ -71,6 +74,8 @@ impl LogView {
             count: 0,
             held: LogLines::default(),
             is_at_end: true,
+            is_cleared: false,
+            focus: cx.focus_handle(),
             scroll: 0.,
             size: Size::default(),
             _scrolled: cx.observe_in(&editor, window, Self::follow_scrolling),
@@ -129,6 +134,7 @@ impl LogView {
         self.count = 0;
         self.held = LogLines::default();
         self.is_at_end = true;
+        self.is_cleared = false;
         self.editor
             .update(cx, |editor, cx| editor.set_value("", window, cx));
         self.stream = Some(Following {
@@ -166,6 +172,29 @@ impl LogView {
     pub fn search(&mut self, cx: &mut Context<Self>) {
         self.editor
             .update(cx, |editor, cx| editor.open_search(false, cx));
+    }
+
+    /// Removes the lines from the screen. They stay in the cluster.
+    pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.count = 0;
+        self.held = LogLines::default();
+        self.is_at_end = true;
+        self.is_cleared = true;
+        self.editor.update(cx, |editor, cx| {
+            editor.close_search(cx);
+            editor.set_value("", window, cx);
+        });
+        // The editor disappears, and shortcuts need something with the focus.
+        if self.focus.contains_focused(window, cx) {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn show_earlier(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(source) = self.source.clone() {
+            self.show(source, window, cx);
+        }
     }
 
     /// Moves the lines that were held to the editor, and shows the end.
@@ -263,7 +292,7 @@ impl LogView {
             LogState::Ended if self.count > 0 && !source.is_previous => {
                 format!("The container stopped. {lines}")
             }
-            _ if self.count > 0 => lines,
+            _ if self.count > 0 || self.is_cleared => lines,
             _ => String::new(),
         };
         if containers.len() < 2 && !has_previous && status.is_empty() {
@@ -339,15 +368,24 @@ impl LogView {
                 )
             })
             .when(self.count > 0, |toolbar| {
-                toolbar.child(
-                    Button::new("log-search")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Search)
-                        .accessibility_label("Search in these logs")
-                        .tooltip("Search in these logs")
-                        .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
-                )
+                toolbar
+                    .child(
+                        Button::new("log-search")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Search)
+                            .accessibility_label("Search in these logs")
+                            .tooltip("Search in these logs")
+                            .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
+                    )
+                    .child(
+                        Button::new("log-clear")
+                            .ghost()
+                            .small()
+                            .label("Clear")
+                            .tooltip_with_action("Clear these logs", &ClearLogs, None)
+                            .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx))),
+                    )
             })
             .child(div().flex_1())
             .child(
@@ -396,6 +434,8 @@ impl LogView {
             return None;
         }
         Some(match &self.state {
+            LogState::Live if self.is_cleared => "Cleared. New lines appear here.".into(),
+            _ if self.is_cleared => "Cleared.".into(),
             LogState::Live => "The container has not written anything yet.".into(),
             LogState::Ended => "The container stopped without writing anything.".into(),
             LogState::NoLogs { message } => {
@@ -434,6 +474,8 @@ impl Render for LogView {
         let is_still = !self.is_at_end || !self.held.is_empty();
         let this = cx.weak_entity();
         div()
+            .id("logs")
+            .track_focus(&self.focus)
             .v_flex()
             .size_full()
             .children(self.toolbar(cx))
@@ -468,8 +510,22 @@ impl Render for LogView {
                                 .test_support()
                                 .aria_label(nothing.clone())
                                 .p_3()
+                                .v_flex()
+                                .items_start()
+                                .gap_2()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(nothing),
+                                .child(nothing)
+                                .when(self.is_cleared, |page| {
+                                    page.child(
+                                        Button::new("log-earlier")
+                                            .outline()
+                                            .small()
+                                            .label("Show earlier lines")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.show_earlier(window, cx);
+                                            })),
+                                    )
+                                }),
                         ),
                         None => log.child(
                             Editor::new(&self.editor)

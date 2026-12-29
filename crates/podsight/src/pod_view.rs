@@ -196,6 +196,15 @@ impl PodView {
         true
     }
 
+    /// Returns whether there are logs on screen.
+    pub fn clear_logs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let logs = self.logs.as_ref().filter(|_| self.page == Page::Logs);
+        if let Some(logs) = logs {
+            logs.update(cx, |logs, cx| logs.clear(window, cx));
+        }
+        logs.is_some()
+    }
+
     fn show_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page == Page::Logs && self.logs.is_none() {
             let logs = cx.new(|cx| {
@@ -655,6 +664,7 @@ impl Render for PodView {
         };
         div()
             .id("details")
+            .key_context("Details")
             .track_focus(&self.focus)
             .v_flex()
             .size_full()

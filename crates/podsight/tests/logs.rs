@@ -169,6 +169,31 @@ async fn the_logs_can_be_searched(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn logs_can_be_cleared(cx: &mut TestAppContext) {
+    let server = running();
+    server.write_log("shop", "web", "old");
+    let window = open_logs(cx, &server).await;
+    wait_for_label(cx, window, "log-status", "1 line");
+    // Also from within the text, while searching.
+    click(cx, window, "log");
+    press(cx, window, &["secondary-f", "secondary-k"]);
+    assert_eq!(
+        label(cx, window, "log-empty"),
+        "Cleared. New lines appear here."
+    );
+    server.write_log("shop", "web", "new");
+    wait_for_label(cx, window, "log-status", "1 line");
+    assert_eq!(copy_all(cx, window), "new");
+
+    click(cx, window, "log-clear");
+    click(cx, window, "log-earlier");
+    wait_for_label(cx, window, "log-status", "2 lines");
+    assert_eq!(copy_all(cx, window), "old\nnew");
+    press(cx, window, &["secondary-k", "escape"]);
+    assert_eq!(label(cx, window, "details-of"), "", "shortcuts still work");
+}
+
+#[gpui_kit::test]
 async fn a_page_stays_as_it_was_behind_another(cx: &mut TestAppContext) {
     let server = running();
     server.write_log("shop", "web", "one");

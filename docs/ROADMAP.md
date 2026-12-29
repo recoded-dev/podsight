@@ -42,7 +42,7 @@ Finish milestones in order. Each ends in something usable.
 - [ ] Namespace overview: how much is in each one and how much needs attention, leading to its pods
 - [ ] Custom resources through API discovery
 - [ ] Links between related resources, with back and forward and a breadcrumb of the path taken. Pages of one resource, such as its logs, are not steps
-- [ ] Command palette and keyboard navigation
+- [ ] Command palette and keyboard navigation. ⌘K is taken, it clears logs
 - [ ] Hide columns, and remember that together with their widths, the order and Group by
 
 **Done when:** a custom resource with no PodSight-specific code can be listed and inspected.

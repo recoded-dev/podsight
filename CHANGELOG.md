@@ -11,6 +11,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com) and [Semanti
 - See a cluster's pods, updated live, with the same status words as `kubectl`. Pods that need attention come first: failing ones, and ones that take more than a minute to start or stop.
 - Click a pod, or press Enter on it, to see its containers, conditions and events next to the list, updated live. The arrow keys then move through the pods, and Escape closes the details.
 - Read the logs of a pod in its details, live. PodSight loads the last 1,000 lines and keeps at most 10,000, only in memory. The text keeps still while you scroll up, select something or search.
+- Clear the logs on screen with a button or ⌘K (Ctrl+K on Windows and Linux). New lines keep coming, and the earlier ones can be loaded again.
 - Search in the logs with ⌘F as well, and read the logs from before a container was last started again. The explanation of a crash has a button that opens the right ones.
 - Read a pod as YAML, with colours, search and sections that fold. It stays current. The values of environment variables are hidden until you ask for them, because they can hold passwords.
 - Open the details of a pod in a tab, with the button in its details or by clicking the pod with ⌘ (Ctrl on Windows and Linux). Tabs stay current in the background and show when their pod needs attention. Ctrl+Tab goes to the next one and ⌘W closes the one in front.
