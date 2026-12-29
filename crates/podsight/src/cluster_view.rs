@@ -688,7 +688,6 @@ impl ClusterView {
             )
             .child(
                 resizable_panel()
-                    .fixed()
                     .size(px(440.))
                     .size_range(px(320.)..Pixels::MAX)
                     .visible(details.is_some())

@@ -2,7 +2,7 @@
 
 mod support;
 
-use gpui_kit::{AnyWindowHandle, TestAppContext, test::TestWindowExt};
+use gpui_kit::{AnyWindowHandle, TestAppContext, px, size, test::TestWindowExt};
 use support::{
     click, contexts,
     fake_cluster::{CRASHING, FakeCluster, RUNNING},
@@ -82,4 +82,25 @@ async fn escape_also_works_after_a_click_in_the_details(cx: &mut TestAppContext)
     assert_eq!(label(cx, window, "details-of"), "");
     press(cx, window, &["down", "enter"]);
     assert_eq!(label(cx, window, "details-of"), "web");
+}
+
+#[gpui_kit::test]
+async fn everything_fits_in_the_smallest_window(cx: &mut TestAppContext) {
+    let (_server, window) = open_cluster(cx).await;
+    cx.simulate_window_resize(window, size(px(880.), px(480.)));
+    click(cx, window, ("row", 1_usize));
+    wait_for_label(cx, window, "details-status", "Running");
+    for _ in 0..3 {
+        with_window(cx, window, |_, _| {});
+        cx.run_until_parked();
+    }
+    let (list, close) = with_window(cx, window, |window, _| {
+        let status = window.find(("col-header", 1_usize)).bounds();
+        (status, window.find("close-details").bounds())
+    });
+    assert!(
+        close.right() <= px(880.),
+        "the close button is at {close:?}"
+    );
+    assert!(list.right() <= close.left(), "the status is at {list:?}");
 }

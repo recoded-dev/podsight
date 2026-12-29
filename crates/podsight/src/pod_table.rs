@@ -286,11 +286,14 @@ impl TableDelegate for PodTable {
 
     fn column(&self, place: usize, _: &App) -> Column {
         let index = self.column_at(place);
-        let is_filling = index == NAME && (self.is_compact || self.widths.is_none());
-        // While the name fills the space, it needs a width to stop at.
-        let name = if self.is_compact { px(120.) } else { px(180.) };
+        // A column that fills the space needs a width to stop at.
+        let least = match index {
+            _ if self.is_compact => px(100.),
+            NAME if self.widths.is_none() => px(180.),
+            _ => px(50.),
+        };
         let column = match index {
-            NAME => Column::new("name", "Name").width(name),
+            NAME => Column::new("name", "Name").width(px(180.)),
             NAMESPACE => Column::new("namespace", "Namespace").width(px(140.)),
             STATUS => Column::new("status", "Status").width(px(170.)),
             RESTARTS => Column::new("restarts", "Restarts")
@@ -299,11 +302,11 @@ impl TableDelegate for PodTable {
             AGE => Column::new("age", "Age").width(px(70.)).text_right(),
             _ => Column::new("node", "Node").width(px(160.)),
         };
-        let least = if is_filling { name } else { px(50.) };
         let widths = self.widths.as_ref().filter(|_| !self.is_compact);
         let resized = widths.and_then(|widths| widths.get(index));
         match resized {
             Some(width) => column.width(*width),
+            None if self.is_compact => column.width(least),
             None => column,
         }
         .min_width(least)
@@ -316,7 +319,7 @@ impl TableDelegate for PodTable {
     }
 
     fn fill_column(&self, index: usize, _: &App) -> bool {
-        index == NAME && (self.is_compact || self.widths.is_none())
+        self.is_compact || index == NAME && self.widths.is_none()
     }
 
     /// Called for a click on the icon. The table suggests a direction, but
