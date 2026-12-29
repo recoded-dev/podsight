@@ -131,7 +131,8 @@ impl FakeCluster {
         });
     }
 
-    /// Lets the container write a line. It starts again if it had stopped.
+    /// Lets the container `app` write a line. Use `pod/name` for another one.
+    /// It starts again if it had stopped.
     pub fn write_log(&self, namespace: &str, pod: &str, line: &str) {
         self.shared.change(|state| state.lines += 1);
         self.write_line(namespace, pod, line, 5);
@@ -393,6 +394,13 @@ impl Shared {
         query: &str,
     ) -> std::io::Result<()> {
         let key = (namespace.to_owned(), pod.to_owned());
+        let container = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("container="));
+        let log_name = match container {
+            None | Some("app") => pod.to_owned(),
+            Some(container) => format!("{pod}/{container}"),
+        };
         let refusal = match state.pods.get(&key) {
             None => Some(("404 Not Found", 404, format!("pods {pod} not found"))),
             Some(object) if object.contains(PENDING) => {
@@ -400,7 +408,7 @@ impl Shared {
                 Some(("400 Bad Request", 400, message))
             }
             Some(_) if query.contains("previous=true") => {
-                let previous = state.log(namespace, pod).previous.clone();
+                let previous = state.log(namespace, &log_name).previous.clone();
                 if !previous.is_empty() {
                     drop(state);
                     return respond(&mut stream, "200 OK", &previous.join("\n"));
@@ -421,7 +429,7 @@ impl Shared {
             let mut pairs = query.split('&').filter_map(|pair| pair.split_once('='));
             pairs.find_map(|(key, value)| (key == name).then_some(value))
         };
-        let count = state.log(namespace, pod).lines.len();
+        let count = state.log(namespace, &log_name).lines.len();
         let mut seen = match parameter("tailLines") {
             Some(lines) => count.saturating_sub(lines.parse().expect("a number")),
             None => 0,
@@ -436,7 +444,7 @@ impl Shared {
         )?;
         let generation = state.generation;
         while state.generation == generation {
-            let log = state.log(namespace, pod);
+            let log = state.log(namespace, &log_name);
             let news = log.lines[seen..].to_vec();
             seen = log.lines.len();
             let is_closed = log.is_closed;
@@ -450,7 +458,7 @@ impl Shared {
                 return Ok(());
             }
             state = self.lock();
-            let log = state.log(namespace, pod);
+            let log = state.log(namespace, &log_name);
             if log.lines.len() == seen && !log.is_closed && state.generation == generation {
                 state = self.changed.wait(state).expect("no test thread panicked");
             }

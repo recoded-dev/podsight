@@ -40,8 +40,9 @@ const SECOND_LOOK: Duration = Duration::from_secs(2);
 /// container.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogSource {
-    pub container: String,
-    /// From before the container was last started again.
+    /// With several, each line starts with the name of its container.
+    pub containers: Vec<String>,
+    /// From before the containers were last started again.
     pub is_previous: bool,
 }
 
@@ -107,24 +108,67 @@ pub struct LogNews {
     pub state: LogState,
 }
 
-/// Follows the logs of one container until it is dropped.
+/// Follows the logs of some containers of a pod until it is dropped.
 #[must_use = "dropping a LogStream stops it"]
 pub struct LogStream {
     shared: Arc<Shared>,
-    task: JoinHandle<()>,
+    tasks: Vec<JoinHandle<()>>,
 }
 
-#[derive(Default)]
 struct Shared {
-    news: Mutex<LogNews>,
+    news: Mutex<Vec<ContainerNews>>,
     changed: Notify,
-    resume: Notify,
+    /// For each container, in the same order.
+    resume: Vec<Notify>,
 }
 
 impl Shared {
-    fn news(&self) -> MutexGuard<'_, LogNews> {
+    fn news(&self) -> MutexGuard<'_, Vec<ContainerNews>> {
         self.news.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+struct ContainerNews {
+    container: String,
+    /// What each line starts with.
+    prefix: String,
+    /// With the newest time so far, so that sorting by it never changes the
+    /// order within one container.
+    lines: VecDeque<(Option<Timestamp>, String)>,
+    state: LogState,
+}
+
+/// Puts the lines of all containers in the order in which they were written.
+fn merge(news: &mut [ContainerNews]) -> LogLines {
+    let mut all = Vec::new();
+    for news in news {
+        let prefix = &news.prefix;
+        let lines = news.lines.drain(..);
+        all.extend(lines.map(|(at, line)| (at, format!("{prefix}{line}"))));
+    }
+    all.sort_by_key(|(at, _)| *at);
+    let mut lines = LogLines::default();
+    for (_, line) in all {
+        lines.push(line);
+    }
+    lines
+}
+
+/// The state of all containers together. Problems come first, and otherwise
+/// one container that writes is enough to be live.
+fn combine<'a>(states: impl Iterator<Item = &'a LogState> + Clone) -> LogState {
+    let rank = |state: &LogState| match state {
+        LogState::Loading => 0,
+        LogState::Stopped { .. } => 1,
+        LogState::Reconnecting { .. } => 2,
+        LogState::Live => 3,
+        LogState::Ended => 4,
+        LogState::NoLogs { .. } => 5,
+    };
+    states
+        .min_by_key(|state| rank(state))
+        .cloned()
+        .unwrap_or_default()
 }
 
 impl LogStream {
@@ -133,24 +177,45 @@ impl LogStream {
     ///
     /// Works on any executor, like [`BackendTask`](crate::BackendTask).
     pub async fn next(&self) -> LogNews {
-        self.shared.changed.notified().await;
-        let mut news = self.shared.news();
-        LogNews {
-            lines: std::mem::take(&mut news.lines),
-            state: news.state.clone(),
+        loop {
+            self.shared.changed.notified().await;
+            let mut news = self.shared.news();
+            let state = combine(news.iter().map(|news| &news.state));
+            // Wait for the first lines of every container, because the ones
+            // that come first may not be the oldest.
+            if state != LogState::Loading {
+                let lines = merge(&mut news);
+                return LogNews { lines, state };
+            }
         }
     }
 
-    /// Asks for the logs again, from where they ended. For when the container
-    /// has started again, or the connection may have died without a word.
+    /// Asks for all logs again, from where they ended. For when the connection
+    /// may have died without a word.
     pub fn resume(&self) {
-        self.shared.resume.notify_one();
+        for resume in &self.shared.resume {
+            resume.notify_one();
+        }
+    }
+
+    /// Call this when a container runs. If its logs had ended, or had not
+    /// started, they continue.
+    pub fn container_runs(&self, container: &str) {
+        let news = self.shared.news();
+        for (news, resume) in news.iter().zip(&self.shared.resume) {
+            let has_ended = matches!(news.state, LogState::Ended | LogState::NoLogs { .. });
+            if news.container == container && has_ended {
+                resume.notify_one();
+            }
+        }
     }
 }
 
 impl Drop for LogStream {
     fn drop(&mut self) {
-        self.task.abort();
+        for task in &self.tasks {
+            task.abort();
+        }
     }
 }
 
@@ -163,30 +228,59 @@ pub(crate) fn follow(
     source: LogSource,
     limit: Duration,
 ) -> LogStream {
-    let shared = Arc::<Shared>::default();
-    let follower = Follower {
-        api: Api::namespaced(client, namespace),
-        pod: pod.to_owned(),
-        source,
-        limit,
-        shared: shared.clone(),
-        newest: None,
-        recent: HashSet::new(),
-        repeats: HashSet::new(),
-        live_since: None,
+    let LogSource {
+        containers,
+        is_previous,
+    } = source;
+    let width = containers.iter().map(|name| name.len()).max().unwrap_or(0);
+    let prefix = |name: &str| match containers.len() {
+        1 => String::new(),
+        _ => format!("{name:width$} | "),
     };
-    LogStream {
-        shared,
-        task: runtime.spawn(follower.run()),
-    }
+    let news = containers.iter().map(|name| ContainerNews {
+        container: name.clone(),
+        prefix: prefix(name),
+        lines: VecDeque::new(),
+        state: LogState::Loading,
+    });
+    let shared = Arc::new(Shared {
+        news: Mutex::new(news.collect()),
+        changed: Notify::new(),
+        resume: containers.iter().map(|_| Notify::new()).collect(),
+    });
+    let followers = containers
+        .into_iter()
+        .enumerate()
+        .map(|(place, container)| {
+            let follower = Follower {
+                api: Api::namespaced(client.clone(), namespace),
+                pod: pod.to_owned(),
+                container,
+                is_previous,
+                limit,
+                shared: shared.clone(),
+                place,
+                newest: None,
+                recent: HashSet::new(),
+                repeats: HashSet::new(),
+                live_since: None,
+            };
+            runtime.spawn(follower.run())
+        });
+    let tasks = followers.collect();
+    LogStream { shared, tasks }
 }
 
+/// Follows one container.
 struct Follower {
     api: Api<Pod>,
     pod: String,
-    source: LogSource,
+    container: String,
+    is_previous: bool,
     limit: Duration,
     shared: Arc<Shared>,
+    /// Which one of the containers in `shared` this is.
+    place: usize,
     /// The newest time of a line. Not always that of the last line: normal and
     /// error output are recorded apart, and can arrive in another order.
     newest: Option<Timestamp>,
@@ -208,6 +302,7 @@ enum End {
 impl Follower {
     async fn run(mut self) {
         let shared = self.shared.clone();
+        let resume = &shared.resume[self.place];
         let mut has_looked_twice = false;
         let mut was_live = false;
         let mut failures = 0;
@@ -224,16 +319,14 @@ impl Follower {
                 Ok(End::Resumed) => continue,
                 Ok(End::Closed) => {
                     self.send(LogState::Ended);
-                    if self.source.is_previous {
+                    if self.is_previous {
                         return;
                     }
                     if has_looked_twice {
-                        shared.resume.notified().await;
+                        resume.notified().await;
                         has_looked_twice = false;
                     } else {
-                        has_looked_twice = timeout(SECOND_LOOK, shared.resume.notified())
-                            .await
-                            .is_err();
+                        has_looked_twice = timeout(SECOND_LOOK, resume.notified()).await.is_err();
                     }
                     continue;
                 }
@@ -243,7 +336,7 @@ impl Follower {
             // when the pod is gone. Another one may get its name.
             if let Some(message) = error.message_of(&[400, 404]) {
                 self.send(LogState::NoLogs { message });
-                shared.resume.notified().await;
+                resume.notified().await;
                 continue;
             }
             failures += 1;
@@ -264,7 +357,7 @@ impl Follower {
             self.send(LogState::Reconnecting { message });
             let delay = RETRY_SECONDS[(failures - 1).min(RETRY_SECONDS.len() - 1)];
             // Whether it took the whole time or someone asked makes no difference.
-            let _ = timeout(Duration::from_secs(delay), shared.resume.notified()).await;
+            let _ = timeout(Duration::from_secs(delay), resume.notified()).await;
         }
     }
 
@@ -273,9 +366,9 @@ impl Follower {
         // the same second come again, and `add` leaves them out.
         self.repeats = self.recent.clone();
         let params = LogParams {
-            container: Some(self.source.container.clone()),
-            follow: !self.source.is_previous,
-            previous: self.source.is_previous,
+            container: Some(self.container.clone()),
+            follow: !self.is_previous,
+            previous: self.is_previous,
             timestamps: true,
             since_time: self.newest,
             tail_lines: self.newest.is_none().then_some(FIRST_LINES),
@@ -299,7 +392,7 @@ impl Follower {
                 self.send(LogState::Live);
                 send_at = None;
             }
-            let resumed = pin!(shared.resume.notified());
+            let resumed = pin!(shared.resume[self.place].notified());
             let next = select(stream.read(&mut bytes), resumed);
             let next = match send_at {
                 Some(at) => match timeout_at(at, next).await {
@@ -324,6 +417,7 @@ impl Follower {
     /// Keeps the lines until the next time that something is sent.
     fn add(&mut self, lines: impl IntoIterator<Item = String>) {
         let mut news = self.shared.news();
+        let news = &mut news[self.place];
         for line in lines {
             let parts = line.split_once(' ').unwrap_or((&line, ""));
             let (at, text) = match parts.0.parse::<Timestamp>() {
@@ -344,12 +438,15 @@ impl Follower {
                 self.newest = Some(newest);
                 self.recent.insert(entry);
             }
-            news.lines.push(plain(text));
+            if news.lines.len() == LogLines::MAX {
+                news.lines.pop_front();
+            }
+            news.lines.push_back((self.newest, plain(text)));
         }
     }
 
     fn send(&self, state: LogState) {
-        self.shared.news().state = state;
+        self.shared.news()[self.place].state = state;
         self.shared.changed.notify_one();
     }
 }
@@ -433,6 +530,20 @@ fn plain(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_problem_in_one_container_counts_for_all() {
+        use LogState::{Ended, Live, Loading};
+        let message = || "x".to_owned();
+        let no_logs = || LogState::NoLogs { message: message() };
+        let stopped = || LogState::Stopped { message: message() };
+        let combined = |states: &[LogState]| combine(states.iter());
+        assert_eq!(combined(&[Live, Loading]), Loading);
+        assert_eq!(combined(&[Live, stopped()]), stopped());
+        assert_eq!(combined(&[no_logs(), Ended, Live]), Live);
+        assert_eq!(combined(&[no_logs(), Ended]), Ended);
+        assert_eq!(combined(&[no_logs()]), no_logs());
+    }
 
     #[test]
     fn lines_arrive_in_pieces() {

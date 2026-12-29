@@ -173,7 +173,7 @@ impl Backend {
         )
     }
 
-    /// Follows what a container writes, starting with the newest lines.
+    /// Follows what containers write, starting with the newest lines.
     pub fn follow_logs(
         &self,
         cluster: &Cluster,

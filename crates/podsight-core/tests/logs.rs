@@ -19,9 +19,8 @@ fn wait_until(stream: &LogStream, lines: &mut LogLines, count: usize, state: &Lo
 }
 
 fn source(is_previous: bool) -> LogSource {
-    let container = "app".to_owned();
     LogSource {
-        container,
+        containers: vec!["app".to_owned()],
         is_previous,
     }
 }
@@ -156,4 +155,36 @@ fn reads_what_was_written_before_the_container_started_again() {
     let mut lines = LogLines::default();
     wait_until(&stream, &mut lines, 2, &LogState::Ended);
     assert_eq!(texts(&lines), ["starting", "disk full"]);
+}
+
+#[test]
+fn containers_can_be_read_together() {
+    let server = FakeCluster::start();
+    server.put_pod("shop", "web", RUNNING);
+    server.write_log("shop", "web", "one");
+    server.write_log("shop", "web/proxy", "two");
+    server.write_log_behind("shop", "web/proxy", "an error");
+    server.write_log("shop", "web", "three");
+    server.close_log("shop", "web/proxy");
+    let (server, backend, cluster) = connect(server);
+    let both = LogSource {
+        containers: vec!["app".to_owned(), "proxy".to_owned()],
+        is_previous: false,
+    };
+    let stream = backend.follow_logs(&cluster, "shop", "web", both);
+    let mut lines = LogLines::default();
+    wait_until(&stream, &mut lines, 4, &LogState::Live);
+    let expected = [
+        "app   | one",
+        "proxy | two",
+        "proxy | an error",
+        "app   | three",
+    ];
+    assert_eq!(texts(&lines), expected, "in the order of time");
+
+    // One starts again while the other one keeps running.
+    server.write_log("shop", "web/proxy", "four");
+    stream.container_runs("proxy");
+    wait_until(&stream, &mut lines, 5, &LogState::Live);
+    assert_eq!(texts(&lines).last(), Some(&"proxy | four"));
 }

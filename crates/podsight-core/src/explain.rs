@@ -276,7 +276,7 @@ fn crash(container: &Container, events: &[Arc<PodEvent>]) -> Option<Explanation>
     }
     let who = subject(container);
     let logs = Some(LogSource {
-        container: container.name.clone(),
+        containers: vec![container.name.clone()],
         is_previous,
     });
 
@@ -435,7 +435,7 @@ fn failed_probe(
         cause: format!("{who} does not pass its check, {meaning}.{detail}"),
         next_step: step.to_owned(),
         logs: Some(LogSource {
-            container: container.name.clone(),
+            containers: vec![container.name.clone()],
             is_previous: container.state == ContainerState::Running,
         }),
     })
@@ -448,7 +448,7 @@ fn not_ready(container: &Container, events: &[Arc<PodEvent>]) -> Option<Explanat
     }
     let who = subject(container);
     let hint = Some(LogSource {
-        container: container.name.clone(),
+        containers: vec![container.name.clone()],
         is_previous: false,
     });
     if let Some(message) = probe_message(container, "Readiness", events) {
@@ -739,9 +739,8 @@ mod tests {
         let mut failure = recorded("crash-exit-code");
         let logs = |failure: &Value| explain_json(failure).expect("a crash").logs;
         let hint = |is_previous| {
-            let container = "app".to_owned();
             Some(LogSource {
-                container,
+                containers: vec!["app".to_owned()],
                 is_previous,
             })
         };

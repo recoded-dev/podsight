@@ -20,6 +20,9 @@ async fn open_logs(cx: &mut TestAppContext, server: &FakeCluster) -> AnyWindowHa
     window
 }
 
+const TWO_CONTAINERS: &str =
+    r#""containers":[{"name":"app","image":"shop/app:2"},{"name":"proxy","image":"shop/proxy:1"}]"#;
+
 /// Crashed, and runs again since a moment ago.
 const RESTARTED: &str = r#"{"phase":"Running","containerStatuses":[{"name":"app","image":"","imageID":"","ready":false,"restartCount":3,"state":{"running":{}},"lastState":{"terminated":{"exitCode":1,"reason":"Error"}}}]}"#;
 
@@ -166,6 +169,22 @@ async fn the_logs_can_be_searched(cx: &mut TestAppContext) {
     assert_eq!(label(cx, window, "log-end"), "");
     press(cx, window, &["escape"]);
     assert_eq!(label(cx, window, "details-of"), "");
+}
+
+#[gpui_kit::test]
+async fn all_containers_can_be_read_together(cx: &mut TestAppContext) {
+    let server = FakeCluster::start();
+    server.put_pod_with_spec("shop", "web", TWO_CONTAINERS, RUNNING);
+    server.write_log("shop", "web/proxy", "listening");
+    server.write_log("shop", "web", "started");
+    let window = open_logs(cx, &server).await;
+    wait_for_label(cx, window, "log-container", "Container: ");
+    click(cx, window, "log-container");
+    cx.run_until_parked();
+    press(cx, window, &["up", "enter"]);
+    wait_for_label(cx, window, "log-container", "All containers");
+    wait_for_label(cx, window, "log-status", "2 lines");
+    assert_eq!(copy_all(cx, window), "proxy | listening\napp   | started");
 }
 
 #[gpui_kit::test]

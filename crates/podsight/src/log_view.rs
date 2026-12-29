@@ -26,7 +26,7 @@ use crate::{cluster_view::ClearLogs, text::read_only_editor};
 /// a small difference.
 const END: f64 = 2.;
 
-/// What one container of a pod writes. Follows the end, but keeps still while
+/// What the containers of a pod write. Follows the end, but keeps still while
 /// the user reads something above it, selects text or searches.
 pub struct LogView {
     backend: Rc<Backend>,
@@ -90,14 +90,28 @@ impl LogView {
             && let Some(container) = pod.container_to_read()
         {
             let source = LogSource {
-                container: container.name.clone(),
+                containers: vec![container.name.clone()],
                 is_previous: false,
             };
             self.show(source, window, cx);
         }
-        let has_ended = matches!(self.state, LogState::Ended | LogState::NoLogs { .. });
-        if has_ended && self.is_running() {
-            self.resume();
+        // A container for debugging can be added while the pod runs.
+        if let Some(source) = &self.source
+            && source.containers.len() > 1
+            && source.containers != names(pod)
+        {
+            let source = LogSource {
+                containers: names(pod),
+                ..source.clone()
+            };
+            self.show(source, window, cx);
+        }
+        if let Some(following) = &self.stream {
+            for container in &pod.containers {
+                if container.state == ContainerState::Running {
+                    following.stream.container_runs(&container.name);
+                }
+            }
         }
         cx.notify();
     }
@@ -107,15 +121,6 @@ impl LogView {
         if let Some(following) = &self.stream {
             following.stream.resume();
         }
-    }
-
-    fn is_running(&self) -> bool {
-        let containers = self.pod.iter().flat_map(|pod| &pod.containers);
-        containers.into_iter().any(|container| {
-            let source = self.source.as_ref();
-            source.is_some_and(|source| source.container == container.name)
-                && container.state == ContainerState::Running
-        })
     }
 
     pub fn show(&mut self, source: LogSource, window: &mut Window, cx: &mut Context<Self>) {
@@ -277,11 +282,12 @@ impl LogView {
             })
             .collect();
         let source = self.source.clone()?;
+        let shows_all = source.containers.len() > 1;
         // Kubernetes only has an earlier run after the container started again.
         let has_previous = source.is_previous
             || self.pod.iter().any(|pod| {
                 let mut containers = pod.containers.iter();
-                containers.any(|it| it.name == source.container && it.restarts > 0)
+                containers.any(|it| source.containers.contains(&it.name) && it.restarts > 0)
             });
         let lines = match self.count {
             1 => "1 line".to_owned(),
@@ -290,7 +296,12 @@ impl LogView {
         let status = match &self.state {
             LogState::Loading => "Loading…".to_owned(),
             LogState::Ended if self.count > 0 && !source.is_previous => {
-                format!("The container stopped. {lines}")
+                let who = if shows_all {
+                    "All containers"
+                } else {
+                    "The container"
+                };
+                format!("{who} stopped. {lines}")
             }
             _ if self.count > 0 || self.is_cleared => lines,
             _ => String::new(),
@@ -298,7 +309,11 @@ impl LogView {
         if containers.len() < 2 && !has_previous && status.is_empty() {
             return None;
         }
-        let current = source.container.clone();
+        let current = match source.containers.as_slice() {
+            [container] => format!("Container: {container}"),
+            _ => "All containers".to_owned(),
+        };
+        let chosen = source.containers.clone();
         let this = cx.weak_entity();
         let choose = move |source: LogSource| {
             let this = this.clone();
@@ -322,19 +337,23 @@ impl LogView {
                     Button::new("log-container")
                         .outline()
                         .small()
-                        .label(format!("Container: {current}"))
+                        .label(current)
                         .dropdown_caret(true)
                         .dropdown_menu(move |menu, _, _| {
+                            let item = |title: SharedString, containers: Vec<String>| {
+                                PopupMenuItem::new(title)
+                                    .checked(containers == chosen)
+                                    .on_click(choose(LogSource {
+                                        containers,
+                                        is_previous: false,
+                                    }))
+                            };
+                            let all = containers.iter().map(|(name, _)| name.to_string());
+                            let menu = menu
+                                .item(item("All containers".into(), all.collect()))
+                                .separator();
                             containers.iter().fold(menu, |menu, (name, title)| {
-                                let source = LogSource {
-                                    container: name.to_string(),
-                                    is_previous: false,
-                                };
-                                menu.item(
-                                    PopupMenuItem::new(title.clone())
-                                        .checked(*name == current)
-                                        .on_click(choose(source)),
-                                )
+                                menu.item(item(title.clone(), vec![name.to_string()]))
                             })
                         }),
                 )
@@ -355,11 +374,11 @@ impl LogView {
                         .dropdown_caret(true)
                         .dropdown_menu(move |menu, _, _| {
                             [false, true].into_iter().fold(menu, |menu, is_previous| {
-                                let container = source.container.clone();
+                                let containers = source.containers.clone();
                                 let item = PopupMenuItem::new(name(is_previous))
                                     .checked(is_previous == source.is_previous)
                                     .on_click(choose_run(LogSource {
-                                        container,
+                                        containers,
                                         is_previous,
                                     }));
                                 menu.item(item)
@@ -433,10 +452,16 @@ impl LogView {
         if self.count > 0 {
             return None;
         }
+        let source = self.source.as_ref();
+        let shows_all = source.is_some_and(|source| source.containers.len() > 1);
         Some(match &self.state {
             LogState::Live if self.is_cleared => "Cleared. New lines appear here.".into(),
             _ if self.is_cleared => "Cleared.".into(),
+            LogState::Live if shows_all => "The containers have not written anything yet.".into(),
             LogState::Live => "The container has not written anything yet.".into(),
+            LogState::Ended if shows_all => {
+                "The containers stopped without writing anything.".into()
+            }
             LogState::Ended => "The container stopped without writing anything.".into(),
             LogState::NoLogs { message } => {
                 let is_previous = self.source.as_ref().is_some_and(|it| it.is_previous);
@@ -452,6 +477,11 @@ impl LogView {
             }
         })
     }
+}
+
+fn names(pod: &PodDetails) -> Vec<String> {
+    let containers = pod.containers.iter();
+    containers.map(|container| container.name.clone()).collect()
 }
 
 /// Such as `10,000`.
