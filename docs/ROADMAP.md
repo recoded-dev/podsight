@@ -14,7 +14,7 @@ Finish milestones in order. Each ends in something usable.
 - [x] Resolve the login shell's `PATH` at startup on macOS
 - [x] Pod list in a virtualized table: name, namespace, status, restarts, age, node
 - [x] Live updates through a watcher
-- [ ] Group pods by health, namespace or node, and filter them by name
+- [x] Group pods by health, namespace or node, and filter them by name
 - [ ] Namespace switcher that also works when listing namespaces is forbidden
 - [x] Context and namespace always visible
 

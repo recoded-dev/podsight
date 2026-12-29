@@ -15,6 +15,9 @@ use std::{
 pub const RUNNING: &str = r#"{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}"#;
 pub const CRASHING: &str = r#"{"phase":"Running","containerStatuses":[{"name":"app","image":"","imageID":"","ready":false,"restartCount":14,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}"#;
 
+/// Not assigned to a node, and waiting for one since long ago.
+pub const PENDING: &str = r#"{"phase":"Pending"}"#;
+
 pub struct FakeCluster {
     pub url: String,
     shared: Arc<Shared>,
@@ -120,8 +123,13 @@ impl State {
     fn put(&mut self, namespace: &str, name: &str, status: &str) {
         self.version += 1;
         let version = self.version;
+        let node = if status == PENDING {
+            ""
+        } else {
+            r#""nodeName":"worker","#
+        };
         let pod = format!(
-            r#"{{"apiVersion":"v1","kind":"Pod","metadata":{{"name":"{name}","namespace":"{namespace}","resourceVersion":"{version}","creationTimestamp":"2026-01-01T00:00:00Z"}},"spec":{{"nodeName":"worker","containers":[]}},"status":{status}}}"#
+            r#"{{"apiVersion":"v1","kind":"Pod","metadata":{{"name":"{name}","namespace":"{namespace}","resourceVersion":"{version}","creationTimestamp":"2026-01-01T00:00:00Z"}},"spec":{{{node}"containers":[]}},"status":{status}}}"#
         );
         let key = (namespace.to_owned(), name.to_owned());
         let is_new = self.pods.insert(key, pod.clone()).is_none();

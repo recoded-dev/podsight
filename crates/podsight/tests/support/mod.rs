@@ -58,6 +58,7 @@ pub fn with_window<T>(
 }
 
 pub fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) {
+    let id = id.into();
     with_window(cx, window, |window, cx| window.click(id, cx));
 }
 

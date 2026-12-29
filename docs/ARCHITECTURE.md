@@ -42,7 +42,7 @@ A connection can also die silently, for example when the computer sleeps. PodSig
 
 ## Window
 
-`Workspace` is the root view. It shows either `ClusterPicker` or the `ClusterView` of the connected cluster, never both, so nothing can act on a cluster that is no longer on screen. Picking another cluster in the sidebar drops the `ClusterView`, and its watch with it. `PodTable` holds the rows for gpui-kit's `DataTable`, which only draws the visible ones.
+`Workspace` is the root view. It shows either `ClusterPicker` or the `ClusterView` of the connected cluster, never both, so nothing can act on a cluster that is no longer on screen. Picking another cluster in the sidebar drops the `ClusterView`, and its watch with it. `PodTable` holds the rows for gpui-kit's `DataTable`, which only draws the visible ones. That table has no groups, so a group's heading is a row too. `ClusterView` moves the selection past it.
 
 Ages and health also change without news from the cluster, so `ClusterView` refreshes them every 30 seconds.
 

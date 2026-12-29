@@ -1,16 +1,15 @@
-use std::{
-    rc::Rc,
-    time::{Duration, SystemTime},
-};
+use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
     AppContext, Context, Entity, EventEmitter, Focusable, IntoElement, ParentElement, Render, Role,
-    SharedString, Styled, Subscription, Task, Window, assets,
+    SharedString, Styled, Subscription, Task, Window,
     base::TestSupportExt,
     component::{
         ActiveTheme, Icon, IconName, IndexPath, Sizable, StyledExt,
         alert::Alert,
         button::Button,
+        input::{Input, InputEvent, InputState},
+        menu::{DropdownMenu, PopupMenuItem},
         select::{SearchableVec, Select, SelectEvent, SelectState},
         sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem},
         status_bar::StatusBar,
@@ -18,11 +17,11 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px,
+    px, rems,
 };
 use podsight_core::{Backend, Cluster, PodList, WatchState};
 
-use crate::pod_table::PodTable;
+use crate::pod_table::{Grouping, PodTable};
 
 /// Ages and health depend on the time, not only on what the cluster sends.
 const TICK: Duration = Duration::from_secs(30);
@@ -39,11 +38,14 @@ pub struct ClusterView {
     /// Missing until the first complete list.
     count: Option<usize>,
     clusters: Entity<SelectState<Names>>,
+    filter: Entity<InputState>,
+    /// The table row selected last, to know which way the selection moves.
+    selected: usize,
     table: Entity<TableState<PodTable>>,
     /// Replacing this stops the previous watch.
     _watching: Task<()>,
     _ticking: Task<()>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 /// The user wants to connect to this context, possibly the same one again.
@@ -70,18 +72,25 @@ impl ClusterView {
                 .col_movable(false)
                 .col_selectable(false)
         });
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter pods"));
         let subscriptions = [
             cx.subscribe(&clusters, |_, _, event: &SelectEvent<Names>, cx| {
                 if let SelectEvent::Confirm(Some(name)) = event {
                     cx.emit(SwitchCluster(name.to_string()));
                 }
             }),
-            cx.subscribe(&table, |_, table, event, cx| {
-                if let TableEvent::ColumnWidthsChanged(widths) = event {
-                    table.update(cx, |table, _| {
-                        table.delegate_mut().widths = Some(widths.clone());
-                    });
+            cx.subscribe(&filter, |this, filter, event, cx| {
+                if let InputEvent::Change = event {
+                    let text = filter.read(cx).value();
+                    this.update_table(cx, |table| table.set_filter(text));
                 }
+            }),
+            cx.subscribe(&table, |this, table, event, cx| match event {
+                TableEvent::ColumnWidthsChanged(widths) => table.update(cx, |table, _| {
+                    table.delegate_mut().widths = Some(widths.clone());
+                }),
+                TableEvent::SelectRow(row) => this.skip_heading(*row, cx),
+                _ => {}
             }),
         ];
         // The arrow keys should work right away.
@@ -93,6 +102,8 @@ impl ClusterView {
             state: WatchState::Loading,
             count: None,
             clusters,
+            filter,
+            selected: 0,
             table,
             _watching: Task::ready(()),
             _ticking: cx.spawn(async move |this, cx| {
@@ -132,21 +143,104 @@ impl ClusterView {
             Some(_) => format!("No pods in {}.", self.place()).into(),
             None => SharedString::default(),
         };
-        self.table.update(cx, |table, cx| {
+        self.table.update(cx, |table, _| {
             let delegate = table.delegate_mut();
             delegate.is_loading = is_loading;
             delegate.empty_message = empty_message;
-            delegate.set_pods(list.pods, SystemTime::now());
-            table.refresh(cx);
         });
-        cx.notify();
+        self.update_table(cx, |table| table.set_pods(list.pods));
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
+        self.update_table(cx, PodTable::arrange);
+    }
+
+    fn update_table(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut PodTable)) {
         self.table.update(cx, |table, cx| {
-            table.delegate_mut().set_now(SystemTime::now());
+            change(table.delegate_mut());
+            // Keeps the same pod selected, also when its row moved.
             table.refresh(cx);
         });
+        self.selected = self.table.read(cx).selected_row().unwrap_or(self.selected);
+        cx.notify();
+    }
+
+    /// Headings are rows too, but there is nothing to select in them.
+    fn skip_heading(&mut self, row: usize, cx: &mut Context<Self>) {
+        if self.table.read(cx).delegate().is_heading(row) {
+            // The first row is always a heading, so there is nothing above it.
+            let next = if row < self.selected && row > 0 {
+                row - 1
+            } else {
+                row + 1
+            };
+            self.table
+                .update(cx, |table, cx| table.set_selected_row(next, cx));
+        } else {
+            self.selected = row;
+        }
+    }
+
+    fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let table = self.table.read(cx).delegate();
+        let grouping = table.grouping();
+        let count = self.count.map(|total| match table.shown() {
+            shown if shown < total => format!("{shown} of {total}"),
+            _ => total.to_string(),
+        });
+        let has_many_namespaces = self.namespace.is_none();
+        let this = cx.weak_entity();
+        div()
+            .h_flex()
+            .flex_shrink_0()
+            .h_12()
+            .px_2()
+            .gap_2()
+            .child(div().font_semibold().child("Pods"))
+            .children(count.map(|count| {
+                div()
+                    .id("pod-count")
+                    .test_support()
+                    .aria_label(count.clone())
+                    .text_color(cx.theme().muted_foreground)
+                    .child(count)
+            }))
+            .child(div().flex_1())
+            .child(
+                Button::new("group-by")
+                    .outline()
+                    .small()
+                    .label(format!("Group by: {}", grouping.name()))
+                    .dropdown_caret(true)
+                    .dropdown_menu(move |menu, _, _| {
+                        Grouping::ALL
+                            .into_iter()
+                            .filter(|option| has_many_namespaces || *option != Grouping::Namespace)
+                            .fold(menu, |menu, option| {
+                                let this = this.clone();
+                                let item = PopupMenuItem::new(option.name())
+                                    .checked(option == grouping)
+                                    .on_click(move |_, _, cx| {
+                                        this.update(cx, |this, cx| {
+                                            this.update_table(cx, |table| {
+                                                table.set_grouping(option)
+                                            });
+                                        })
+                                        .ok();
+                                    });
+                                menu.item(item)
+                            })
+                    }),
+            )
+            .child(
+                div().w(rems(14.)).child(
+                    Input::new(&self.filter)
+                        .id("filter")
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search).small()),
+                ),
+            )
     }
 
     fn place(&self) -> SharedString {
@@ -245,7 +339,7 @@ impl ClusterView {
             .child(
                 SidebarMenu::new().child(
                     SidebarMenuItem::new("Pods")
-                        .icon(Icon::new(assets::IconName::Box))
+                        .icon(Icon::new(IconName::GalleryVerticalEnd))
                         .active(true),
                 ),
             )
@@ -255,14 +349,6 @@ impl ClusterView {
 impl Render for ClusterView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (status, status_icon) = self.status();
-        let count = self.count.map(|count| {
-            div()
-                .id("pod-count")
-                .test_support()
-                .aria_label(count.to_string())
-                .text_color(cx.theme().muted_foreground)
-                .child(count.to_string())
-        });
 
         div()
             .h_flex()
@@ -274,16 +360,7 @@ impl Render for ClusterView {
                     .v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .h_flex()
-                            .flex_shrink_0()
-                            .h_12()
-                            .px_2()
-                            .gap_2()
-                            .child(div().font_semibold().child("Pods"))
-                            .children(count),
-                    )
+                    .child(self.toolbar(cx))
                     .children(self.problem(cx))
                     .child(
                         div().flex_1().min_h_0().child(

@@ -1,7 +1,8 @@
-use std::{sync::Arc, time::SystemTime};
+use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 
 use gpui_kit::{
-    AnyElement, App, Context, IntoElement, ParentElement, Pixels, SharedString, Styled, Window,
+    AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, Pixels,
+    SharedString, Stateful, Styled, Window,
     base::SelectionKey,
     component::{
         ActiveTheme, Icon, IconName, Sizable, StyledExt,
@@ -18,9 +19,79 @@ const RESTARTS: usize = 3;
 const AGE: usize = 4;
 const NODE: usize = 5;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grouping {
+    Health,
+    Namespace,
+    Node,
+    None,
+}
+
+impl Grouping {
+    pub const ALL: [Self; 4] = [Self::Health, Self::Namespace, Self::Node, Self::None];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Health => "Health",
+            Self::Namespace => "Namespace",
+            Self::Node => "Node",
+            Self::None => "None",
+        }
+    }
+
+    /// The group a pod belongs to. Groups are sorted by the first value, so
+    /// problems and pods without a node come before everything else.
+    fn group(self, pod: &PodRow, now: SystemTime) -> (bool, &str) {
+        match self {
+            Self::Health if pod.needs_attention(now) => (false, "Needs attention"),
+            Self::Health => (true, "Healthy"),
+            Self::Namespace => (true, &pod.namespace),
+            Self::Node => match &pod.node {
+                Some(node) => (true, node),
+                None => (false, "No node yet"),
+            },
+            Self::None => (true, ""),
+        }
+    }
+}
+
+/// gpui-kit's table has no groups, so a heading is a row of its own.
+#[derive(Debug, PartialEq)]
+enum Row {
+    Heading { title: SharedString, count: usize },
+    Pod(Arc<PodRow>),
+}
+
+/// Filters pods by name and puts them in groups. Within a group they keep
+/// their order.
+fn arrange(pods: &[Arc<PodRow>], grouping: Grouping, filter: &str, now: SystemTime) -> Vec<Row> {
+    // Kubernetes only allows lowercase names.
+    let filter = filter.trim().to_lowercase();
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    for pod in pods.iter().filter(|pod| pod.name.contains(&filter)) {
+        let group = groups.entry(grouping.group(pod, now)).or_default();
+        group.push(Row::Pod(pod.clone()));
+    }
+    let mut rows = Vec::with_capacity(pods.len() + groups.len());
+    for ((_, title), group) in groups {
+        if grouping != Grouping::None {
+            rows.push(Row::Heading {
+                title: SharedString::from(title.to_owned()),
+                count: group.len(),
+            });
+        }
+        rows.extend(group);
+    }
+    rows
+}
+
 /// The rows and columns of the pod table.
 pub struct PodTable {
     pods: Vec<Arc<PodRow>>,
+    /// The pods as shown: filtered, and grouped under headings.
+    rows: Vec<Row>,
+    grouping: Grouping,
+    filter: SharedString,
     /// The moment that ages and health are shown for.
     now: SystemTime,
     pub is_loading: bool,
@@ -34,6 +105,9 @@ impl PodTable {
     pub fn new() -> Self {
         Self {
             pods: Vec::new(),
+            rows: Vec::new(),
+            grouping: Grouping::Health,
+            filter: SharedString::default(),
             now: SystemTime::now(),
             is_loading: true,
             empty_message: SharedString::default(),
@@ -41,14 +115,48 @@ impl PodTable {
         }
     }
 
-    /// Call [`TableState::refresh`] afterwards.
-    pub fn set_pods(&mut self, pods: Vec<Arc<PodRow>>, now: SystemTime) {
+    // Call [`TableState::refresh`] after each of these setters.
+
+    pub fn set_pods(&mut self, pods: Vec<Arc<PodRow>>) {
         self.pods = pods;
-        self.now = now;
+        self.arrange();
     }
 
-    pub fn set_now(&mut self, now: SystemTime) {
-        self.now = now;
+    pub fn set_grouping(&mut self, grouping: Grouping) {
+        self.grouping = grouping;
+        self.arrange();
+    }
+
+    pub fn set_filter(&mut self, filter: SharedString) {
+        self.filter = filter;
+        self.arrange();
+    }
+
+    /// Sorts the pods into groups again, for the current time.
+    pub fn arrange(&mut self) {
+        self.now = SystemTime::now();
+        self.rows = arrange(&self.pods, self.grouping, &self.filter, self.now);
+    }
+
+    pub fn grouping(&self) -> Grouping {
+        self.grouping
+    }
+
+    /// How many pods match the filter.
+    pub fn shown(&self) -> usize {
+        let is_pod = |row: &&Row| matches!(row, Row::Pod(_));
+        self.rows.iter().filter(is_pod).count()
+    }
+
+    pub fn is_heading(&self, row: usize) -> bool {
+        matches!(self.rows.get(row), Some(Row::Heading { .. }))
+    }
+
+    fn pod(&self, row: usize) -> Option<&Arc<PodRow>> {
+        match self.rows.get(row)? {
+            Row::Pod(pod) => Some(pod),
+            Row::Heading { .. } => None,
+        }
     }
 
     fn text(&self, pod: &PodRow, column: usize) -> SharedString {
@@ -70,7 +178,7 @@ impl TableDelegate for PodTable {
     }
 
     fn rows_count(&self, _: &App) -> usize {
-        self.pods.len()
+        self.rows.len()
     }
 
     fn column(&self, index: usize, _: &App) -> Column {
@@ -111,6 +219,39 @@ impl TableDelegate for PodTable {
             .child(self.column(index, cx).name)
     }
 
+    fn render_tr(
+        &mut self,
+        row: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        let element = div().id(("row", row));
+        let Some(Row::Heading { title, count }) = self.rows.get(row) else {
+            return element;
+        };
+        // Drawn over the row's cells, which stay empty.
+        element.bg(cx.theme().muted).child(
+            div()
+                .absolute()
+                .inset_0()
+                .h_flex()
+                .px_2()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_semibold()
+                        .child(title.clone()),
+                )
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(count.to_string()),
+                ),
+        )
+    }
+
     fn render_td(
         &mut self,
         row: usize,
@@ -118,7 +259,7 @@ impl TableDelegate for PodTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let Some(pod) = self.pods.get(row) else {
+        let Some(pod) = self.pod(row) else {
             return div().into_any_element();
         };
         let text = self.text(pod, column);
@@ -134,13 +275,25 @@ impl TableDelegate for PodTable {
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
-        Some(self.text(self.pods.get(row)?, column))
+        Some(self.text(self.pod(row)?, column))
+    }
+
+    fn row_label(&self, row: usize, cx: &App) -> Option<SharedString> {
+        match self.rows.get(row)? {
+            Row::Heading { title, count } => Some(format!("{title}, {count}").into()),
+            Row::Pod(_) => {
+                let cells = (0..self.columns_count(cx)).filter_map(|c| self.cell_label(row, c, cx));
+                Some(cells.collect::<Vec<_>>().join(", ").into())
+            }
+        }
     }
 
     fn row_key(&self, row: usize, _: &App) -> Option<SelectionKey> {
-        let pod = self.pods.get(row)?;
-        let key = SharedString::from(format!("{}/{}", pod.namespace, pod.name));
-        Some(key.into())
+        let key = match self.rows.get(row)? {
+            Row::Heading { title, .. } => format!("group {title}"),
+            Row::Pod(pod) => format!("{}/{}", pod.namespace, pod.name),
+        };
+        Some(SharedString::from(key).into())
     }
 
     fn loading(&self, _: &App) -> bool {
@@ -158,7 +311,11 @@ impl TableDelegate for PodTable {
             .items_center()
             .pt_12()
             .text_color(cx.theme().muted_foreground)
-            .child(self.empty_message.clone())
+            .child(if self.pods.is_empty() {
+                self.empty_message.clone()
+            } else {
+                format!("No pod names contain “{}”.", self.filter.trim()).into()
+            })
     }
 }
 
