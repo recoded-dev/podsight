@@ -3,6 +3,7 @@
 mod amount;
 mod cluster_picker;
 mod cluster_view;
+mod details_view;
 mod event_row;
 mod explanation_box;
 mod item;
@@ -13,7 +14,9 @@ mod log_view;
 mod menu;
 mod namespace_list;
 mod namespace_picker;
-mod pod_view;
+mod overview;
+mod pod_overview;
+mod resource_overview;
 mod resource_table;
 mod status;
 mod text;

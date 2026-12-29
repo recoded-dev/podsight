@@ -67,6 +67,13 @@ fn click_label(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
     }
 }
 
+fn copy_yaml(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {
+    click(cx, window, "yaml");
+    press(cx, window, &["secondary-a", "secondary-c"]);
+    let copied = cx.read_from_clipboard().and_then(|copied| copied.text());
+    copied.unwrap_or_default()
+}
+
 fn row(cx: &mut TestAppContext, window: AnyWindowHandle, row: usize) -> String {
     label(cx, window, ElementId::from(("row", row)))
 }
@@ -178,4 +185,81 @@ async fn reconnecting_goes_back_to_the_same_page(cx: &mut TestAppContext) {
     click(cx, window, "reconnect");
     wait_for_label(cx, window, "count", "1");
     assert!(row(cx, window, 0).starts_with("worker, "));
+}
+
+#[gpui_kit::test]
+async fn a_custom_resource_can_be_inspected(cx: &mut TestAppContext) {
+    let server = start();
+    let put = |size: u8, ready: &str| {
+        let status = format!(
+            r#""status":{{"conditions":[{{"type":"Ready","status":"{ready}","message":"Oil it"}}]}}"#
+        );
+        let cells = format!(r#""gear",{size},"red","5h""#);
+        server.put_object("widgets", "shop", "gear", &cells, "", &status);
+    };
+    put(9, "False");
+    server.add_event("shop", "gear", "Turned", "It turned", 1);
+    let window = open_cluster(cx, &server).await;
+    click_label(cx, window, "example.com");
+    click_label(cx, window, "Widgets");
+    wait_for_label(cx, window, "count", "2");
+
+    click(cx, window, ("row", 1_usize));
+    wait_for_label(cx, window, ("fact", 0_usize), "Size: 9");
+    assert_eq!(label(cx, window, "details-of"), "gear");
+    // The list leaves this one out.
+    assert_eq!(label(cx, window, ("fact", 1_usize)), "Colour: red");
+    assert_eq!(label(cx, window, "condition-Ready"), "Ready: no");
+    wait_for_label(cx, window, ("event", 0_usize), "Turned, ");
+    assert_eq!(label(cx, window, "Logs"), "", "only pods have logs");
+    assert_eq!(row(cx, window, 1), "gear", "the list makes room");
+
+    put(10, "True");
+    wait_for_label(cx, window, ("fact", 0_usize), "Size: 10");
+    assert_eq!(label(cx, window, "condition-Ready"), "Ready: yes");
+
+    click(cx, window, "YAML");
+    wait_for_label(cx, window, "yaml-search", "Search in this YAML");
+    assert_eq!(label(cx, window, "yaml-values"), "", "nothing is hidden");
+    click(cx, window, "open-in-tab");
+    wait_for_label(cx, window, "tab-gear", "gear, Widget");
+
+    server.delete("widgets", "shop", "gear");
+    let problem = "This Widget was deleted.";
+    wait_for_label(cx, window, "details-problem", problem);
+}
+
+#[gpui_kit::test]
+async fn values_of_secrets_are_hidden(cx: &mut TestAppContext) {
+    let server = start();
+    server.add_kind(
+        "v1",
+        "secrets",
+        "Secret",
+        true,
+        &[("Name", "string"), ("Type", "string"), ("Data", "integer")],
+    );
+    let data = r#""type":"Opaque","data":{"password":"aHVudGVyMg=="}"#;
+    server.put_object(
+        "secrets",
+        "shop",
+        "login",
+        r#""login","Opaque",1"#,
+        "",
+        data,
+    );
+    let window = open_cluster(cx, &server).await;
+    click_label(cx, window, "Secrets");
+    wait_for_label(cx, window, "count", "1");
+    click(cx, window, ("row", 0_usize));
+    wait_for_label(cx, window, ("fact", 1_usize), "Data: 1");
+
+    click(cx, window, "YAML");
+    wait_for_label(cx, window, "yaml-values", "Show values");
+    let yaml = copy_yaml(cx, window);
+    assert!(yaml.contains("password"), "{yaml}");
+    assert!(!yaml.contains("aHVudGVyMg"), "{yaml}");
+    click(cx, window, "yaml-values");
+    wait_for_label(cx, window, "yaml-values", "Hide values");
+    assert!(copy_yaml(cx, window).contains("aHVudGVyMg"));
 }

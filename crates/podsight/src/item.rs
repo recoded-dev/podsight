@@ -4,7 +4,7 @@ use std::{cmp::Ordering, sync::Arc, time::SystemTime};
 
 use gpui_kit::SharedString;
 use podsight_core::{
-    Cell, Health, PodRow, ResourceKind, ResourceRow, TableColumn, duration, quantity,
+    Cell, Health, PodRow, ResourceKind, ResourceRef, ResourceRow, TableColumn, duration, quantity,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +27,10 @@ impl Item {
             Self::Pod(pod) => &pod.namespace,
             Self::Other(row) => &row.namespace,
         }
+    }
+
+    pub fn reference(&self, kind: &ResourceKind) -> ResourceRef {
+        ResourceRef::new(kind.clone(), self.namespace(), self.name())
     }
 
     pub fn created(&self) -> Option<SystemTime> {

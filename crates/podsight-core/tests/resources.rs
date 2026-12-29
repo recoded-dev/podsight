@@ -4,7 +4,7 @@ mod fake_cluster;
 mod support;
 
 use fake_cluster::FakeCluster;
-use podsight_core::{ResourceKind, ResourceRow, Watch, WatchState, WatchedList};
+use podsight_core::{ResourceKind, ResourceRef, ResourceRow, Watch, WatchState, WatchedList};
 use support::{connect, wait};
 
 const PATH: &str = "/apis/example.com/v1/widgets";
@@ -30,10 +30,10 @@ fn widget() -> ResourceKind {
     ResourceKind::new("example.com", "v1", "widgets", "Widget", true)
 }
 
-fn wait_until(
-    watch: &mut Watch<ResourceRow>,
-    is_done: impl Fn(&WatchedList<ResourceRow>) -> bool,
-) -> WatchedList<ResourceRow> {
+fn wait_until<T>(
+    watch: &mut Watch<T>,
+    is_done: impl Fn(&WatchedList<T>) -> bool,
+) -> WatchedList<T> {
     loop {
         let list = wait(watch.next()).expect("the watch is running");
         if is_done(&list) {
@@ -191,4 +191,64 @@ fn says_which_permission_is_missing() {
                    namespace instead";
     let message = message.to_owned();
     assert_eq!(list.state, WatchState::Stopped { message });
+}
+
+#[test]
+fn follows_one_resource_with_its_yaml_and_events() {
+    let (server, backend, cluster) = connect(start());
+    let put = |cells: &str, ready: &str| {
+        let status =
+            format!(r#""status":{{"conditions":[{{"type":"Ready","status":"{ready}"}}]}}"#);
+        server.put_object(
+            "widgets",
+            "shop",
+            "gear",
+            cells,
+            r#""labels":{"a":"b"}"#,
+            &status,
+        );
+    };
+    put(r#""gear",3,"red","5h""#, "False");
+    server.put("widgets", "shop", "bolt", r#""bolt",1,"red","5h""#);
+    server.add_event("shop", "bolt", "Moved", "Another one", 1);
+    server.add_event("shop", "gear", "Turned", "It turned", 2);
+    let gear = ResourceRef::new(widget(), "shop", "gear");
+
+    let mut watch = backend.watch_resource(&cluster, &gear);
+    let list = wait_until(&mut watch, |list| list.state == WatchState::Live);
+    assert_eq!(list.items.len(), 1);
+    let details = &list.items[0];
+    assert_eq!(details.uid, "uid-of-gear");
+    assert_eq!(cells(&details.row), ["3", "red"]);
+    assert_eq!(details.labels, [("a".to_owned(), "b".to_owned())]);
+    assert_eq!(details.conditions[0].is_true, Some(false));
+
+    let mut manifests = backend.watch_manifest(&cluster, &gear);
+    let list = wait_until(&mut manifests, |list| !list.items.is_empty());
+    let yaml = list.items[0].yaml(false);
+    assert!(
+        yaml.starts_with("apiVersion: example.com/v1\nkind: Widget\n"),
+        "{yaml}"
+    );
+
+    let mut events = backend.watch_events(&cluster, &gear, &details.uid);
+    let list = wait_until(&mut events, |list| !list.items.is_empty());
+    assert_eq!(list.items[0].reason, "Turned");
+
+    put(r#""gear",4,"red","5h""#, "True");
+    let list = wait_until(&mut watch, |list| cells(&list.items[0].row)[0] == "4");
+    assert_eq!(list.items[0].conditions[0].is_true, Some(true));
+    server.delete("widgets", "shop", "gear");
+    wait_until(&mut watch, |list| list.items.is_empty());
+}
+
+#[test]
+fn events_of_a_node_are_found_by_its_name() {
+    let (server, backend, cluster) = connect(start());
+    server.add_event_about("default", "worker", "Rebooted", "It restarted", 1);
+    let kind = ResourceKind::new("", "v1", "nodes", "Node", false);
+    let node = ResourceRef::new(kind, "", "worker");
+    let mut events = backend.watch_events(&cluster, &node, "some-uid");
+    let list = wait_until(&mut events, |list| !list.items.is_empty());
+    assert_eq!(list.items[0].reason, "Rebooted");
 }

@@ -7,7 +7,7 @@ use k8s_openapi::{
 };
 use kube::{
     Api, Client, Resource, ResourceExt,
-    core::{ApiResource, DynamicObject},
+    core::DynamicObject,
     runtime::watcher::{self, Event, watcher},
 };
 use tokio::{
@@ -18,7 +18,8 @@ use tokio::{
 };
 
 use crate::{
-    Error, Manifest, PodDetails, PodEvent, PodRow, ResourceKind, ResourceRow, Result,
+    Error, Manifest, PodDetails, PodEvent, PodRow, ResourceDetails, ResourceKind, ResourceRef,
+    ResourceRow, Result,
     table::{self, TableRow},
 };
 
@@ -195,44 +196,78 @@ pub(crate) fn pod(
     })
 }
 
-/// Follows everything that Kubernetes knows about one pod, also the fields that
-/// this version of PodSight has never heard of.
-pub(crate) fn pod_manifest(
+/// Follows one resource of any kind.
+pub(crate) fn resource(
     runtime: &Runtime,
     client: Client,
-    namespace: &str,
-    name: &str,
+    about: &ResourceRef,
+    limit: Duration,
+) -> Watch<ResourceDetails> {
+    let path = DynamicObject::url_path(&about.kind.api(), about.namespace());
+    let selector = about.selector();
+    follow(
+        runtime,
+        about.action(),
+        limit,
+        move || {
+            let selector = Some(selector.clone());
+            table::follow(client.clone(), path.clone(), selector, true).boxed()
+        },
+        table_key,
+        ResourceDetails::new,
+    )
+}
+
+/// Follows everything that Kubernetes knows about one resource, also the fields
+/// that this version of PodSight has never heard of.
+pub(crate) fn manifest(
+    runtime: &Runtime,
+    client: Client,
+    about: &ResourceRef,
     limit: Duration,
 ) -> Watch<Manifest> {
-    let kind = ApiResource::erase::<Pod>(&());
-    let api = Api::namespaced_with(client, namespace, &kind);
-    let action = format!("see the pods in namespace {namespace}");
-    let selector = Some(format!("metadata.name={name}"));
+    let kind = about.kind.api();
+    let api = match about.namespace() {
+        Some(namespace) => Api::namespaced_with(client, namespace, &kind),
+        None => Api::all_with(client, &kind),
+    };
+    let selector = Some(about.selector());
     start(
         runtime,
         api,
-        action,
+        about.action(),
         selector,
         limit,
-        |object: &DynamicObject| Manifest::new(object, &ApiResource::erase::<Pod>(&())),
+        move |object: &DynamicObject| Manifest::new(object, &kind),
     )
 }
 
 pub(crate) fn events(
     runtime: &Runtime,
     client: Client,
-    namespace: &str,
+    about: &ResourceRef,
     uid: &str,
     limit: Duration,
 ) -> Watch<PodEvent> {
+    let (namespace, selector) = match about.namespace() {
+        Some(namespace) => (namespace, format!("involvedObject.uid={uid}")),
+        // Events always need a namespace. And a node reports its own events
+        // with its name as the uid.
+        None => (
+            "default",
+            format!(
+                "involvedObject.kind={},involvedObject.name={}",
+                about.kind.name, about.name
+            ),
+        ),
+    };
     let api = Api::namespaced(client, namespace);
     let action = format!("see the events in namespace {namespace}");
-    let selector = Some(format!("involvedObject.uid={uid}"));
     start(
         runtime,
         api,
         action,
-        selector,
+        Some(selector),
         limit,
         |event: &api::Event| PodEvent::new(event),
     )
@@ -273,12 +308,14 @@ pub(crate) fn resources(
         action,
         limit,
         move || table::follow(client.clone(), path.clone(), None, false).boxed(),
-        |row: &TableRow| {
-            let of = |field| row.metadata(field).unwrap_or_default().to_owned();
-            (of("namespace"), of("name"))
-        },
+        table_key,
         ResourceRow::new,
     )
+}
+
+fn table_key(row: &TableRow) -> (String, String) {
+    let of = |field| row.metadata(field).unwrap_or_default().to_owned();
+    (of("namespace"), of("name"))
 }
 
 /// `selector` limits the list to resources with a certain value in a field.
@@ -289,7 +326,7 @@ fn start<K, T>(
     action: String,
     selector: Option<String>,
     limit: Duration,
-    convert: fn(&K) -> T,
+    convert: impl Fn(&K) -> T + Send + 'static,
 ) -> Watch<T>
 where
     K: Resource + Clone + Debug + DeserializeOwned + Send + Sync + 'static,
@@ -316,7 +353,7 @@ fn follow<K, T>(
     limit: Duration,
     events: impl Fn() -> Events<K> + Send + 'static,
     key: fn(&K) -> (String, String),
-    convert: fn(&K) -> T,
+    convert: impl Fn(&K) -> T + Send + 'static,
 ) -> Watch<T>
 where
     K: Send + 'static,
@@ -331,7 +368,7 @@ where
         action,
         limit,
         key,
-        convert,
+        convert: Box::new(convert),
         items: BTreeMap::new(),
         sender,
         sent: Instant::now(),
@@ -354,7 +391,7 @@ struct Follower<K, T> {
     action: String,
     limit: Duration,
     key: fn(&K) -> (String, String),
-    convert: fn(&K) -> T,
+    convert: Box<dyn Fn(&K) -> T + Send>,
     items: Items<T>,
     sender: Sender<WatchedList<T>>,
     sent: Instant,

@@ -133,6 +133,43 @@ impl ResourceKind {
     }
 }
 
+/// One resource in a cluster.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ResourceRef {
+    pub kind: ResourceKind,
+    /// Empty if the kind is not namespaced.
+    pub namespace: String,
+    pub name: String,
+}
+
+impl ResourceRef {
+    pub fn new(kind: ResourceKind, namespace: &str, name: &str) -> Self {
+        Self {
+            kind,
+            namespace: namespace.to_owned(),
+            name: name.to_owned(),
+        }
+    }
+
+    pub(crate) fn namespace(&self) -> Option<&str> {
+        self.kind.is_namespaced.then_some(&self.namespace)
+    }
+
+    /// Limits a list to this one.
+    pub(crate) fn selector(&self) -> String {
+        format!("metadata.name={}", self.name)
+    }
+
+    /// What needs permission, for messages.
+    pub(crate) fn action(&self) -> String {
+        let noun = self.kind.noun();
+        match self.namespace() {
+            Some(namespace) => format!("see the {noun} in namespace {namespace}"),
+            None => format!("see the {noun}"),
+        }
+    }
+}
+
 /// Finds all kinds that can be listed and followed, sorted by name.
 pub(crate) async fn discover(client: Client) -> Result<Vec<ResourceKind>> {
     let mut kinds: Vec<_> = match Discovery::new(client.clone()).run_aggregated().await {

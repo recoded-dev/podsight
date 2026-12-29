@@ -73,8 +73,36 @@ struct Resources {
     is_namespaced: bool,
     /// What a table says about its columns.
     columns: String,
-    /// The row of a table, by namespace and name.
-    rows: BTreeMap<(String, String), String>,
+    /// By namespace and name.
+    objects: BTreeMap<(String, String), Object>,
+}
+
+#[derive(Clone)]
+struct Object {
+    /// What a table shows.
+    cells: String,
+    metadata: String,
+    full: String,
+}
+
+/// How a client wants to get its answer.
+#[derive(Clone, Copy, PartialEq)]
+enum Form {
+    Objects,
+    /// With only the metadata of each object.
+    Table,
+    TableWithObjects,
+}
+
+impl Object {
+    fn row(&self, form: Form) -> String {
+        let object = if form == Form::Table {
+            &self.metadata
+        } else {
+            &self.full
+        };
+        format!(r#"{{"cells":[{}],"object":{object}}}"#, self.cells)
+    }
 }
 
 #[derive(Default)]
@@ -103,7 +131,24 @@ struct Change {
     namespace: String,
     /// What a field selector can ask for.
     selected_by: String,
-    event: String,
+    event: &'static str,
+    object: Object,
+}
+
+impl Change {
+    fn event(&self, form: Form) -> String {
+        let Self { event, object, .. } = self;
+        let object = match form {
+            Form::Objects => object.full.clone(),
+            // Only the first event of a real cluster describes the columns.
+            _ => {
+                let is_bookmark = *event == "BOOKMARK";
+                let version = is_bookmark.then(|| self.version.to_string());
+                table(&version.unwrap_or_default(), "null", &object.row(form))
+            }
+        };
+        format!(r#"{{"type":"{event}","object":{object}}}"#)
+    }
 }
 
 impl FakeCluster {
@@ -160,7 +205,7 @@ impl FakeCluster {
             name: name.to_owned(),
             is_namespaced,
             columns: columns.collect::<Vec<_>>().join(","),
-            rows: BTreeMap::new(),
+            objects: BTreeMap::new(),
         };
         self.shared.change(|state| state.kinds.push(kind));
     }
@@ -168,6 +213,20 @@ impl FakeCluster {
     /// Creates or changes a resource of a kind from `add_kind`. `cells` is what
     /// goes between the brackets, such as `"web",3`.
     pub fn put(&self, plural: &str, namespace: &str, name: &str, cells: &str) {
+        self.put_object(plural, namespace, name, cells, "", "");
+    }
+
+    /// `metadata` and `rest` are more fields of the object, such as
+    /// `"spec":{}`.
+    pub fn put_object(
+        &self,
+        plural: &str,
+        namespace: &str,
+        name: &str,
+        cells: &str,
+        metadata: &str,
+        rest: &str,
+    ) {
         self.shared.change(|state| {
             let place = state.place_of(plural);
             let version = state.version + 1;
@@ -176,14 +235,26 @@ impl FakeCluster {
             } else {
                 format!(r#""namespace":"{namespace}","#)
             };
-            let row = format!(
-                r#"{{"cells":[{cells}],"object":{{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1","metadata":{{"name":"{name}",{of}"uid":"uid-of-{name}","resourceVersion":"{version}","creationTimestamp":"2026-01-01T00:00:00Z"}}}}}}"#
+            let more = |fields: &str| match fields {
+                "" => String::new(),
+                fields => format!(",{fields}"),
+            };
+            let metadata = format!(
+                r#""metadata":{{"name":"{name}",{of}"uid":"uid-of-{name}","resourceVersion":"{version}","creationTimestamp":"2026-01-01T00:00:00Z"{}}}"#,
+                more(metadata)
             );
+            let object = Object {
+                cells: cells.to_owned(),
+                full: format!("{{{metadata}{}}}", more(rest)),
+                metadata: format!(
+                    r#"{{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1",{metadata}}}"#
+                ),
+            };
             let key = (namespace.to_owned(), name.to_owned());
-            let is_new = state.kinds[place].rows.insert(key, row.clone()).is_none();
+            let objects = &mut state.kinds[place].objects;
+            let is_new = objects.insert(key, object.clone()).is_none();
             let event = if is_new { "ADDED" } else { "MODIFIED" };
-            let table = table("", "null", &row);
-            state.record(Kind::Other(place), event, namespace, name, &table);
+            state.record_object(Kind::Other(place), event, namespace, name, object);
         });
     }
 
@@ -191,9 +262,8 @@ impl FakeCluster {
         self.shared.change(|state| {
             let place = state.place_of(plural);
             let key = (namespace.to_owned(), name.to_owned());
-            if let Some(row) = state.kinds[place].rows.remove(&key) {
-                let table = table("", "null", &row);
-                state.record(Kind::Other(place), "DELETED", namespace, name, &table);
+            if let Some(object) = state.kinds[place].objects.remove(&key) {
+                state.record_object(Kind::Other(place), "DELETED", namespace, name, object);
             }
         });
     }
@@ -203,10 +273,8 @@ impl FakeCluster {
     pub fn forget_changes(&self, plural: &str) {
         self.shared.change(|state| {
             let place = state.place_of(plural);
-            let version = state.version + 1;
-            let row = r#"{"cells":[],"object":{"metadata":{}}}"#;
-            let table = table(&version.to_string(), "null", row);
-            state.record(Kind::Other(place), "BOOKMARK", "", "", &table);
+            let nothing = r#"{"metadata":{}}"#;
+            state.record(Kind::Other(place), "BOOKMARK", "", "", nothing);
             state.oldest = state.version;
         });
     }
@@ -236,14 +304,31 @@ impl FakeCluster {
     /// Something that happened to a pod on New Year's Day at noon and this many
     /// seconds.
     pub fn add_event(&self, namespace: &str, pod: &str, reason: &str, message: &str, seconds: u8) {
+        self.add_event_about(
+            namespace,
+            &format!("uid-of-{pod}"),
+            reason,
+            message,
+            seconds,
+        );
+    }
+
+    /// `uid` is the name for something that is not in a namespace.
+    pub fn add_event_about(
+        &self,
+        namespace: &str,
+        uid: &str,
+        reason: &str,
+        message: &str,
+        seconds: u8,
+    ) {
         self.shared.change(|state| {
             let version = state.version + 1;
-            let uid = format!("uid-of-{pod}");
             let event = format!(
                 r#"{{"apiVersion":"v1","kind":"Event","metadata":{{"name":"event-{version}","namespace":"{namespace}","resourceVersion":"{version}"}},"involvedObject":{{"kind":"Pod","uid":"{uid}"}},"type":"Warning","reason":"{reason}","message":"{message}","count":{seconds},"lastTimestamp":"2026-01-01T12:00:{seconds:02}Z"}}"#
             );
-            state.record(Kind::Event, "ADDED", namespace, &uid, &event);
-            state.events.push((namespace.to_owned(), uid, event));
+            state.record(Kind::Event, "ADDED", namespace, uid, &event);
+            state.events.push((namespace.to_owned(), uid.to_owned(), event));
         });
     }
 
@@ -386,15 +471,21 @@ impl State {
         })
     }
 
-    fn answer_table(&self, place: usize, namespace: Option<&str>, query: &str) -> String {
+    fn answer_table(
+        &self,
+        place: usize,
+        query: &str,
+        form: Form,
+        is_included: impl Fn(&str, &str) -> bool,
+    ) -> String {
         let kind = &self.kinds[place];
         let start = query
             .split('&')
             .find_map(|pair| pair.strip_prefix("continue=")?.parse().ok())
             .unwrap_or(0);
-        let rows = kind.rows.iter();
-        let rows = rows.filter(|((of, _), _)| namespace.is_none_or(|namespace| namespace == of));
-        let rows: Vec<_> = rows.map(|(_, row)| row.as_str()).collect();
+        let rows = kind.objects.iter();
+        let rows = rows.filter(|((of, name), _)| is_included(of, name));
+        let rows: Vec<_> = rows.map(|(_, object)| object.row(form)).collect();
         let end = rows.len().min(start + self.page_size.unwrap_or(rows.len()));
         let version = if end < rows.len() {
             format!(r#"{}","continue":"{end}"#, self.version)
@@ -559,10 +650,26 @@ impl State {
     fn record(
         &mut self,
         kind: Kind,
-        event: &str,
+        event: &'static str,
         namespace: &str,
         selected_by: &str,
         object: &str,
+    ) {
+        let object = Object {
+            cells: String::new(),
+            metadata: object.to_owned(),
+            full: object.to_owned(),
+        };
+        self.record_object(kind, event, namespace, selected_by, object);
+    }
+
+    fn record_object(
+        &mut self,
+        kind: Kind,
+        event: &'static str,
+        namespace: &str,
+        selected_by: &str,
+        object: Object,
     ) {
         self.version += 1;
         self.changes.push(Change {
@@ -570,7 +677,8 @@ impl State {
             version: self.version,
             namespace: namespace.to_owned(),
             selected_by: selected_by.to_owned(),
-            event: format!(r#"{{"type":"{event}","object":{object}}}"#),
+            event,
+            object,
         });
     }
 }
@@ -631,11 +739,18 @@ impl Shared {
             drop(state);
             return respond(&mut stream, "200 OK", &answer);
         }
+        let form = match query.contains("includeObject=Object") {
+            _ if !wants_table => Form::Objects,
+            true => Form::TableWithObjects,
+            false => Form::Table,
+        };
         let other = state.find_kind(path);
         let namespace = other.map_or(namespace, |(_, namespace)| namespace);
         let kind = match path {
             _ if let Some((place, _)) = other => {
-                assert!(wants_table, "PodSight only asks for tables of other kinds");
+                // A list of whole objects can be large, and hold Secrets.
+                let is_one = query.contains("metadata.name");
+                assert!(form == Form::Table || is_one, "a list of objects");
                 Kind::Other(place)
             }
             "/api/v1/namespaces" => Kind::Namespace,
@@ -647,23 +762,25 @@ impl Shared {
                 return respond(&mut stream, "404 Not Found", "{}");
             }
         };
-        // Looks like `metadata.name=web`, with the second `=` encoded.
+        // Looks like `metadata.name=web`, with the second `=` encoded. If there
+        // are several, only the last one counts.
         let selector = query
             .split('&')
             .find_map(|pair| pair.strip_prefix("fieldSelector="))
-            .and_then(|selector| selector.split_once("%3D"))
+            .and_then(|selector| selector.rsplit_once("%3D"))
             .map(|(_, value)| value);
         let is_included = |in_namespace: &str, selected_by: &str| {
             namespace.is_none_or(|namespace| namespace == in_namespace)
                 && selector.is_none_or(|selector| selector == selected_by)
         };
-        if let (Kind::Other(place), false) = (kind, query.contains("watch=true")) {
-            let table = state.answer_table(place, namespace, query);
+        let is_watch = query.contains("watch=true");
+        if let (Kind::Other(place), false) = (kind, is_watch || form == Form::Objects) {
+            let table = state.answer_table(place, query, form, is_included);
             drop(state);
             return respond(&mut stream, "200 OK", &table);
         }
-        if !query.contains("watch=true") {
-            let (name, items): (_, Vec<_>) = match kind {
+        if !is_watch {
+            let (name, items): (&str, Vec<_>) = match kind {
                 Kind::Event => {
                     let events = state.events.iter();
                     let events = events.filter(|(namespace, uid, _)| is_included(namespace, uid));
@@ -675,7 +792,13 @@ impl Shared {
                     let pods = pods.filter(|((namespace, name), _)| is_included(namespace, name));
                     ("Pod", pods.map(|(_, pod)| pod.clone()).collect())
                 }
-                Kind::Other(_) => unreachable!("answered above"),
+                Kind::Other(place) => {
+                    let kind = &state.kinds[place];
+                    let objects = kind.objects.iter();
+                    let objects = objects.filter(|((of, name), _)| is_included(of, name));
+                    let objects = objects.map(|(_, object)| object.full.clone());
+                    (&*kind.name, objects.collect())
+                }
             };
             let body = format!(
                 r#"{{"kind":"{name}List","apiVersion":"v1","metadata":{{"resourceVersion":"{}"}},"items":[{}]}}"#,
@@ -708,10 +831,10 @@ impl Shared {
                 .iter()
                 .filter(|change| change.kind == kind && change.version > seen)
                 .filter(|change| {
-                    change.event.contains("BOOKMARK")
+                    change.event == "BOOKMARK"
                         || is_included(&change.namespace, &change.selected_by)
                 })
-                .map(|change| change.event.clone())
+                .map(|change| change.event(form))
                 .collect();
             seen = state.version;
             drop(state);

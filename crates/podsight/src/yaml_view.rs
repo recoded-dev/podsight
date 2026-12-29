@@ -12,17 +12,20 @@ use gpui_kit::{
     div,
     prelude::*,
 };
-use podsight_core::{Backend, Cluster, Manifest, WatchState};
+use podsight_core::{Backend, Cluster, Manifest, ResourceRef, WatchState};
 
 use crate::text::read_only_editor;
 
-/// A pod the way Kubernetes stores it. Changes appear by themselves, but not
+/// A resource the way Kubernetes stores it. Changes appear by themselves, but not
 /// while the user selects text or searches, because that would move it.
 pub struct YamlView {
     manifest: Option<Arc<Manifest>>,
     state: WatchState,
-    /// Environment variables can hold passwords.
+    /// Of Secrets and of environment variables, which can hold passwords.
     shows_values: bool,
+    is_secret: bool,
+    /// One of them in a sentence.
+    noun: String,
     editor: Entity<EditorState>,
     /// The text on screen is not the newest.
     is_behind: bool,
@@ -34,17 +37,18 @@ impl YamlView {
     pub fn new(
         backend: &Rc<Backend>,
         cluster: &Cluster,
-        namespace: &str,
-        pod: &str,
+        about: &ResourceRef,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let editor = cx.new(|cx| read_only_editor(window, cx).language("yaml").folding(true));
-        let mut manifests = backend.watch_pod_manifest(cluster, namespace, pod);
+        let mut manifests = backend.watch_manifest(cluster, about);
         Self {
             manifest: None,
             state: WatchState::Loading,
             shows_values: false,
+            is_secret: about.kind.key() == "secrets",
+            noun: about.kind.singular(),
             is_behind: false,
             _changed: cx.observe_in(&editor, window, |this, _, window, cx| {
                 if this.is_behind && !this.is_in_use(cx) {
@@ -121,7 +125,11 @@ impl YamlView {
                         .small()
                         .icon(icon)
                         .label(label)
-                        .tooltip("Environment variables can hold passwords")
+                        .tooltip(if self.is_secret {
+                            "The values of a Secret, as Kubernetes stores them: in base64"
+                        } else {
+                            "Environment variables can hold passwords"
+                        })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.shows_values = !this.shows_values;
                             this.show_newest(window, cx);
@@ -153,7 +161,7 @@ impl YamlView {
     fn nothing(&self) -> SharedString {
         match &self.state {
             WatchState::Loading => "Loading…".into(),
-            WatchState::Live => "This pod does not exist anymore.".into(),
+            WatchState::Live => format!("This {} does not exist anymore.", self.noun).into(),
             WatchState::Reconnecting { message }
             | WatchState::Stopped { message }
             | WatchState::Incomplete { message } => {

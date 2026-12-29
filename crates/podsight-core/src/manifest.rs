@@ -9,13 +9,13 @@ use kube::core::{ApiResource, DynamicObject};
 use serde_saphyr::SerializerOptions;
 
 /// What `kubectl apply` was given, as JSON.
-const LAST_APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
+pub(crate) const LAST_APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
 const HIDDEN: &str = "••••••••";
 
 #[derive(PartialEq, Eq)]
 pub struct Manifest {
     full: String,
-    /// Without the values of environment variables, if there are any.
+    /// Without the values of environment variables and Secrets, if there are any.
     masked: Option<String>,
 }
 
@@ -28,6 +28,8 @@ impl fmt::Debug for Manifest {
 
 impl Manifest {
     pub(crate) fn new(object: &DynamicObject, kind: &ApiResource) -> Self {
+        let is_secret = kind.group.is_empty() && kind.kind == "Secret";
+        let hide = if is_secret { hide_secret } else { hide };
         let mut value = serde_json::to_value(object).unwrap_or_default();
         if let Some(fields) = value.as_object_mut() {
             // Kubernetes leaves these out of the items in a list.
@@ -45,7 +47,8 @@ impl Manifest {
         // crate can turn on for the whole app.
         value.sort_all_objects();
         let full = write(&value);
-        let masked = hide(&mut value).then(|| write(&value));
+        let has_hidden = hide(&mut value);
+        let masked = has_hidden.then(|| write(&value));
         Self { full, masked }
     }
 
@@ -70,6 +73,28 @@ fn write(value: &Value) -> String {
         .unwrap_or_else(|_| "# PodSight could not write this as YAML.\n".to_owned())
 }
 
+/// Hides everything in a Secret but the names of its values.
+fn hide_secret(value: &mut Value) -> bool {
+    let mut has_hidden = hide_annotation(value, hide_secret);
+    for field in ["data", "stringData"] {
+        let fields = value.get_mut(field).and_then(Value::as_object_mut);
+        for (_, value) in fields.into_iter().flatten() {
+            *value = HIDDEN.into();
+            has_hidden = true;
+        }
+    }
+    has_hidden
+}
+
+/// The annotation holds the object once more, as text.
+fn hide_annotation(value: &mut Value, hide: fn(&mut Value) -> bool) -> bool {
+    let annotations = value.pointer_mut("/metadata/annotations");
+    match annotations.and_then(|annotations| annotations.get_mut(LAST_APPLIED)) {
+        Some(Value::String(text)) => hide_json(text, hide),
+        _ => false,
+    }
+}
+
 /// Hides the values of environment variables, wherever they are. Returns
 /// whether there were any.
 fn hide(value: &mut Value) -> bool {
@@ -85,7 +110,7 @@ fn hide(value: &mut Value) -> bool {
                         .map(|value| *value = HIDDEN.into())
                         .count()
                         .gt(&0),
-                    (LAST_APPLIED, Value::String(text)) => hide_json(text),
+                    (LAST_APPLIED, Value::String(text)) => hide_json(text, hide),
                     (_, value) => hide(value),
                 };
             }
@@ -100,7 +125,7 @@ fn hide(value: &mut Value) -> bool {
     has_hidden
 }
 
-fn hide_json(text: &mut String) -> bool {
+fn hide_json(text: &mut String, hide: fn(&mut Value) -> bool) -> bool {
     let Ok(mut value) = serde_json::from_str(text) else {
         HIDDEN.clone_into(text);
         return true;
@@ -114,7 +139,10 @@ fn hide_json(text: &mut String) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use k8s_openapi::{api::core::v1::Pod, serde_json::json};
+    use k8s_openapi::{
+        api::core::v1::{Pod, Secret},
+        serde_json::json,
+    };
 
     use super::*;
 
@@ -191,6 +219,29 @@ spec:
         assert_eq!(full.matches("hunter2").count(), 2);
         assert_eq!(full.matches("swordfish").count(), 2);
         assert!(!format!("{manifest:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn values_of_a_secret_are_hidden() {
+        let secret = json!({
+            "metadata": { "name": "login", "annotations": { "note": "kept" } },
+            "type": "Opaque",
+            "data": { "password": "aHVudGVyMg==", "empty": "" },
+        });
+        let mut applied = secret.clone();
+        applied["stringData"] = json!({ "password": "hunter2" });
+        let mut secret = secret;
+        secret["metadata"]["annotations"][LAST_APPLIED] = applied.to_string().into();
+        let object = serde_json::from_value(secret).expect("an object");
+        let manifest = Manifest::new(&object, &ApiResource::erase::<Secret>(&()));
+        let masked = manifest.yaml(false);
+        for hidden in ["hunter2", "aHVudGVyMg"] {
+            assert!(!masked.contains(hidden), "{masked}");
+            assert!(manifest.yaml(true).contains(hidden));
+        }
+        for kept in ["password", "empty", "note: kept", "type: Opaque"] {
+            assert!(masked.contains(kept), "{kept} is missing in {masked}");
+        }
     }
 
     #[test]

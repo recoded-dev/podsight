@@ -18,7 +18,8 @@ use kube::Client;
 
 use crate::{
     Contexts, Error, LogSource, LogStream, Manifest, PodDetails, PodEvent, PodUsage, PodWatch,
-    ResourceKind, ResourceRow, Result, Watch, kinds, logs, shell_path::ShellPath, usage, watch,
+    ResourceDetails, ResourceKind, ResourceRef, ResourceRow, Result, Watch, kinds, logs,
+    shell_path::ShellPath, usage, watch,
 };
 
 /// How long each step of a connection may take.
@@ -162,35 +163,30 @@ impl Backend {
         watch::resources(&self.runtime, client, kind, namespace, limit)
     }
 
-    /// Follows how Kubernetes stores one pod. The list is empty when the pod
-    /// doesn't exist.
-    pub fn watch_pod_manifest(
-        &self,
-        cluster: &Cluster,
-        namespace: &str,
-        name: &str,
-    ) -> Watch<Manifest> {
-        let client = cluster.client.clone();
-        watch::pod_manifest(
-            &self.runtime,
-            client,
-            namespace,
-            name,
-            self.list_limit(cluster),
-        )
+    /// Follows one resource of any kind. The list is empty when it doesn't
+    /// exist.
+    pub fn watch_resource(&self, cluster: &Cluster, about: &ResourceRef) -> Watch<ResourceDetails> {
+        let (client, limit) = (cluster.client.clone(), self.list_limit(cluster));
+        watch::resource(&self.runtime, client, about, limit)
     }
 
-    /// Follows the events of one pod. `uid` tells it apart from an earlier pod
-    /// with the same name.
-    pub fn watch_events(&self, cluster: &Cluster, namespace: &str, uid: &str) -> Watch<PodEvent> {
-        let client = cluster.client.clone();
-        watch::events(
-            &self.runtime,
-            client,
-            namespace,
-            uid,
-            self.list_limit(cluster),
-        )
+    /// Follows how Kubernetes stores one resource. The list is empty when it
+    /// doesn't exist.
+    pub fn watch_manifest(&self, cluster: &Cluster, about: &ResourceRef) -> Watch<Manifest> {
+        let (client, limit) = (cluster.client.clone(), self.list_limit(cluster));
+        watch::manifest(&self.runtime, client, about, limit)
+    }
+
+    /// Follows the events of one resource. `uid` tells it apart from an earlier
+    /// one with the same name.
+    pub fn watch_events(
+        &self,
+        cluster: &Cluster,
+        about: &ResourceRef,
+        uid: &str,
+    ) -> Watch<PodEvent> {
+        let (client, limit) = (cluster.client.clone(), self.list_limit(cluster));
+        watch::events(&self.runtime, client, about, uid, limit)
     }
 
     /// Follows how much CPU and memory the pods in one namespace use, or in all

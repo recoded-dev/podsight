@@ -21,15 +21,15 @@ use gpui_kit::{
     prelude::*,
     px, rems,
 };
-use podsight_core::{Backend, Cluster, PodRow, ResourceKind, WatchState};
+use podsight_core::{Backend, Cluster, ResourceKind, ResourceRef, WatchState};
 
 use crate::{
+    details_view::{DetailsEvent, DetailsView, what_and_where},
     kind_groups::{KindGroup, group_kinds},
     list_view::{ListEvent, ListView},
     menu::bind_in,
     namespace_list::Namespaces,
     namespace_picker::{NamespacePicker, Picked},
-    pod_view::{PodView, PodViewEvent},
 };
 
 actions!(
@@ -104,7 +104,7 @@ struct Page {
 }
 
 struct Details {
-    view: Entity<PodView>,
+    view: Entity<DetailsView>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -217,7 +217,7 @@ impl ClusterView {
             _subscriptions: [
                 cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                     ListEvent::MoveToTab(view) => this.move_to_tab(view, window, cx),
-                    ListEvent::OpenInBackground(pod) => this.open_tab(pod, window, cx),
+                    ListEvent::OpenInBackground(about) => this.open_tab(about, window, cx),
                     ListEvent::Reconnect => cx.emit(ClusterEvent::Reconnect {
                         context: this.cluster.context().to_owned(),
                         shown: Shown {
@@ -276,19 +276,19 @@ impl ClusterView {
         }
     }
 
-    fn add_tab(&mut self, view: Entity<PodView>, window: &mut Window, cx: &mut Context<Self>) {
+    fn add_tab(&mut self, view: Entity<DetailsView>, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.push(Details {
             _subscriptions: [
                 cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
-                    PodViewEvent::Close => {
+                    DetailsEvent::Close => {
                         let place = this.tabs.iter().position(|tab| tab.view == *view);
                         if let Some(place) = place {
                             this.close_tab_at(place, window, cx);
                         }
                     }
-                    PodViewEvent::OpenInTab => {}
+                    DetailsEvent::OpenInTab => {}
                 }),
-                // A tab shows whether its pod needs attention.
+                // A tab shows whether something needs attention.
                 cx.observe(&view, |_, _, cx| cx.notify()),
             ],
             view,
@@ -296,37 +296,41 @@ impl ClusterView {
     }
 
     /// The panel's view becomes the tab, so everything in it stays as it was.
-    fn move_to_tab(&mut self, view: &Entity<PodView>, window: &mut Window, cx: &mut Context<Self>) {
-        let pod = view.read(cx);
-        let (namespace, name) = (pod.namespace(), pod.name());
-        let place = self.tab_of(&namespace, &name, cx).unwrap_or_else(|| {
+    fn move_to_tab(
+        &mut self,
+        view: &Entity<DetailsView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let about = view.read(cx).about().clone();
+        let place = self.tab_of(&about, cx).unwrap_or_else(|| {
             self.add_tab(view.clone(), window, cx);
             self.tabs.len() - 1
         });
         self.show_tab(Some(place), window, cx);
     }
 
-    /// The page on screen stays in front, so the user can open several pods.
-    fn open_tab(&mut self, pod: &PodRow, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab_of(&pod.namespace, &pod.name, cx).is_none() {
-            let view = cx.new(|cx| PodView::new(&self.backend, &self.cluster, pod, window, cx));
+    /// The page on screen stays in front, so the user can open several.
+    fn open_tab(&mut self, about: &ResourceRef, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_of(about, cx).is_none() {
+            let view = cx.new(|cx| {
+                DetailsView::new(&self.backend, &self.cluster, about.clone(), window, cx)
+            });
             self.add_tab(view, window, cx);
             cx.notify();
         }
     }
 
-    fn tab_of(&self, namespace: &str, name: &str, cx: &App) -> Option<usize> {
-        self.tabs.iter().position(|tab| {
-            let pod = tab.view.read(cx);
-            pod.namespace() == namespace && pod.name() == name
-        })
+    fn tab_of(&self, about: &ResourceRef, cx: &App) -> Option<usize> {
+        let mut tabs = self.tabs.iter();
+        tabs.position(|tab| tab.view.read(cx).about() == about)
     }
 
     fn show_tab(&mut self, place: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.front = place.filter(|place| *place < self.tabs.len());
         self.page().clone().update(cx, |page, _| page.leave());
         if let Some(place) = self.front {
-            self.tabs[place].view.update(cx, PodView::become_tab);
+            self.tabs[place].view.update(cx, DetailsView::become_tab);
         }
         self.focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -336,7 +340,7 @@ impl ClusterView {
     fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = self.visible_details(cx).cloned();
         let view = view.filter(|view| self.front.is_some() || view.read(cx).has_focus(window, cx));
-        if view.is_some_and(|view| view.update(cx, PodView::search)) {
+        if view.is_some_and(|view| view.update(cx, DetailsView::search)) {
             return;
         }
         if self.front.is_none() {
@@ -347,7 +351,7 @@ impl ClusterView {
     }
 
     /// The details that the user looks at, in a tab or next to the list.
-    fn visible_details<'a>(&'a self, cx: &'a App) -> Option<&'a Entity<PodView>> {
+    fn visible_details<'a>(&'a self, cx: &'a App) -> Option<&'a Entity<DetailsView>> {
         match self.front {
             Some(place) => self.tabs.get(place).map(|tab| &tab.view),
             None => self.page().read(cx).details(),
@@ -384,16 +388,22 @@ impl ClusterView {
 
     fn tab_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let tabs = self.tabs.iter().enumerate().map(|(place, tab)| {
-            let pod = tab.view.read(cx);
-            let needs_attention = pod.needs_attention();
-            let name = pod.name();
-            let label = if needs_attention {
-                format!("{name}, needs attention")
-            } else {
-                name.to_string()
-            };
+            let view = tab.view.read(cx);
+            let needs_attention = view.needs_attention();
+            let about = view.about();
+            let name = SharedString::from(about.name.clone());
+            // A Deployment and its Service often have the same name.
+            let kind = &about.kind;
+            let kind = (*kind != ResourceKind::pod()).then(|| kind.name.clone());
+            let mut label = name.to_string();
+            if let Some(kind) = &kind {
+                label = format!("{label}, {kind}");
+            }
+            if needs_attention {
+                label.push_str(", needs attention");
+            }
             let id = SharedString::from(format!("tab-{name}"));
-            let about = format!("{name} in namespace {}", pod.namespace());
+            let about = format!("{name}, {}", what_and_where(about));
             Tab::new()
                 .aria_label(label.clone())
                 .child(
@@ -413,6 +423,12 @@ impl ClusterView {
                             )
                         })
                         .child(div().min_w_0().truncate().child(name.clone()))
+                        .children(kind.map(|kind| {
+                            div()
+                                .flex_shrink_0()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(kind)
+                        }))
                         .tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx)),
                 )
                 .suffix(

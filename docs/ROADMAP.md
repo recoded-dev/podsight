@@ -40,7 +40,7 @@ Finish milestones in order. Each ends in something usable.
 - [ ] Deployments, StatefulSets, DaemonSets, Jobs, CronJobs
 - [ ] Services, Ingresses, ConfigMaps, Secrets (masked), Nodes
 - [ ] Namespace overview: how much is in each one and how much needs attention, leading to its pods
-- [ ] Custom resources through API discovery
+- [x] Custom resources through API discovery
 - [ ] Links between related resources, with back and forward and a breadcrumb of the path taken. ⌘[ and ⌘] go back and forward, also in logs and YAML, where the text field now uses them to indent. Pages of one resource, such as its logs, are not steps
 - [ ] Command palette and keyboard navigation. ⌘K is taken, it clears logs
 - [ ] Hide columns, and remember that together with their widths, the order and Group by

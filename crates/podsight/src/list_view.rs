@@ -20,13 +20,13 @@ use gpui_kit::{
     px, rems,
 };
 use podsight_core::{
-    Backend, Cluster, PodRow, PodUsage, ResourceKind, Watch, WatchState, WatchedList,
+    Backend, Cluster, PodUsage, ResourceKind, ResourceRef, Watch, WatchState, WatchedList,
 };
 
 use crate::{
+    details_view::{DetailsEvent, DetailsView},
     item::Item,
     namespace_picker::NamespacePicker,
-    pod_view::{PodView, PodViewEvent},
     resource_table::{Clicked, Grouping, ResourceTable, Sorted},
     text::upper,
 };
@@ -62,7 +62,7 @@ pub struct ListView {
 }
 
 struct Details {
-    view: Entity<PodView>,
+    view: Entity<DetailsView>,
     _events: Subscription,
 }
 
@@ -78,9 +78,9 @@ struct Watched {
 
 pub enum ListEvent {
     /// Move these details from the panel to a tab, and show it.
-    MoveToTab(Entity<PodView>),
+    MoveToTab(Entity<DetailsView>),
     /// Open a tab without showing it.
-    OpenInBackground(Arc<PodRow>),
+    OpenInBackground(ResourceRef),
     /// Connect to the cluster again.
     Reconnect,
 }
@@ -134,13 +134,11 @@ impl ListView {
                 },
             ),
             cx.subscribe_in(&table, window, |this, _, clicked: &Clicked, window, cx| {
-                let Some(pod) = clicked.item.pod() else {
-                    return;
-                };
+                let about = clicked.item.reference(&this.kind);
                 if clicked.in_tab {
-                    cx.emit(ListEvent::OpenInBackground(pod.clone()));
+                    cx.emit(ListEvent::OpenInBackground(about));
                 } else {
-                    this.open(pod, window, cx);
+                    this.open(about, window, cx);
                 }
                 this.clicked = Some(clicked.clone());
             }),
@@ -195,7 +193,7 @@ impl ListView {
     }
 
     /// The details next to the list.
-    pub fn details(&self) -> Option<&Entity<PodView>> {
+    pub fn details(&self) -> Option<&Entity<DetailsView>> {
         self.details.as_ref().map(|details| &details.view)
     }
 
@@ -422,22 +420,27 @@ impl ListView {
         }
     }
 
-    /// Shows a pod in the panel next to the list.
-    fn open(&mut self, pod: &PodRow, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the details in the panel next to the list.
+    fn open(&mut self, about: ResourceRef, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.details.as_ref();
-        if open.is_some_and(|details| details.view.read(cx).is_about(pod)) {
+        if open.is_some_and(|details| *details.view.read(cx).about() == about) {
             return;
         }
-        self.details = Some(self.details_of(pod, window, cx));
+        self.details = Some(self.details_of(about, window, cx));
         self.update_table(cx, |table| table.is_compact = true);
     }
 
-    fn details_of(&self, pod: &PodRow, window: &mut Window, cx: &mut Context<Self>) -> Details {
-        let view = cx.new(|cx| PodView::new(&self.backend, &self.cluster, pod, window, cx));
+    fn details_of(
+        &self,
+        about: ResourceRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Details {
+        let view = cx.new(|cx| DetailsView::new(&self.backend, &self.cluster, about, window, cx));
         Details {
             _events: cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
-                PodViewEvent::Close => this.close(window, cx),
-                PodViewEvent::OpenInTab => this.move_to_tab(cx),
+                DetailsEvent::Close => this.close(window, cx),
+                DetailsEvent::OpenInTab => this.move_to_tab(cx),
             }),
             view,
         }
@@ -462,8 +465,8 @@ impl ListView {
         let table = self.table.read(cx);
         let row = table.selected_row();
         let item = row.and_then(|row| table.delegate().item(row));
-        if let Some(pod) = item.and_then(Item::pod).cloned() {
-            self.open(&pod, window, cx);
+        if let Some(about) = item.map(|item| item.reference(&self.kind)) {
+            self.open(about, window, cx);
         }
     }
 
