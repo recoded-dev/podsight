@@ -64,6 +64,8 @@ Ages and health also change without news from the cluster, so `ClusterView` refr
 
 `LogStream` follows what one container writes. It asks Kubernetes for the time of each line, so that it can continue where it was after a lost connection or a restart of the container, without repeating or missing lines. Lines are never written to disk or to `tracing`, because they can hold passwords. `LogView` shows them in gpui-kit's `Editor`, which was measured first: with 10,000 lines of 175 characters, adding lines takes about 2 ms and drawing a frame less than 5 ms. While the user scrolls up, has text selected or searches, `LogView` holds new lines back, so the text under the pointer never moves.
 
+`Manifest` is a resource as YAML. It comes from a watch of its own that starts when the user opens the page, and is read without fixed types, so fields that PodSight doesn't know are shown too. The values of environment variables are masked, also inside the `last-applied-configuration` annotation. Passwords in other places, such as the arguments of a command, are not recognised.
+
 `PodView` keeps a `History` of the pages that were opened in it, for back and forward. A page keeps its state while another one is on screen.
 
 `podsight_core::Error` is the only error type that reaches the UI. Its messages are for users and never contain credentials. Details go to `tracing`; run with `RUST_LOG=debug` to see them.

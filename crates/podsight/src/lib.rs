@@ -13,6 +13,7 @@ mod status;
 mod text;
 mod workspace;
 mod workspaces;
+mod yaml_view;
 
 pub use menu::init;
 pub use workspaces::Workspaces;

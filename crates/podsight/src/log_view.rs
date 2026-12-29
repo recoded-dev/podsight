@@ -20,6 +20,8 @@ use podsight_core::{
     LogStream, PodDetails,
 };
 
+use crate::text::read_only_editor;
+
 /// How far from the end, in pixels, still counts as the end. Rounding can cause
 /// a small difference.
 const END: f64 = 2.;
@@ -58,17 +60,7 @@ impl LogView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let editor = cx.new(|cx| {
-            let mut editor = EditorState::new(window, cx)
-                .line_number(false)
-                .folding(false)
-                .soft_wrap(true)
-                .scroll_beyond_last_line(Some(0))
-                .active_line_only_when_focused(true);
-            // Also keeps the editor from remembering every line to undo it.
-            editor.set_readonly(true, cx);
-            editor
-        });
+        let editor = cx.new(|cx| read_only_editor(window, cx));
         Self {
             backend: backend.clone(),
             cluster: cluster.clone(),

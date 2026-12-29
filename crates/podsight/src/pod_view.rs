@@ -1,8 +1,9 @@
 use std::{rc::Rc, sync::Arc, time::SystemTime};
 
 use gpui_kit::{
-    App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, ParentElement, Render, Role, ScrollHandle, SharedString, Styled, Task, Window,
+    AnyView, App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable, IntoElement, ParentElement, Render, Role, ScrollHandle, SharedString, Styled, Task,
+    Window,
     base::{History, TestSupportExt},
     component::{
         ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
@@ -28,21 +29,24 @@ use crate::{
     log_view::LogView,
     status::status_label,
     text::{LINE_HEIGHT, line_icon, text},
+    yaml_view::YamlView,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Overview,
     Logs,
+    Yaml,
 }
 
 impl Page {
-    const ALL: [Self; 2] = [Self::Overview, Self::Logs];
+    const ALL: [Self; 3] = [Self::Overview, Self::Logs, Self::Yaml];
 
     fn name(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
             Self::Logs => "Logs",
+            Self::Yaml => "YAML",
         }
     }
 }
@@ -63,6 +67,7 @@ pub struct PodView {
     history: History<Page>,
     /// Loaded when the user first opens them. They stay current after that.
     logs: Option<Entity<LogView>>,
+    yaml: Option<Entity<YamlView>>,
     scroll: ScrollHandle,
     focus: FocusHandle,
     /// A tab has its own button to close it.
@@ -107,6 +112,7 @@ impl PodView {
             events: None,
             history,
             logs: None,
+            yaml: None,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             is_tab: false,
@@ -198,13 +204,12 @@ impl PodView {
 
     /// Starts to search in the page on screen. Returns whether that is possible.
     pub fn search(&mut self, cx: &mut Context<Self>) -> bool {
-        match (self.page(), &self.logs) {
-            (Page::Logs, Some(logs)) => {
-                logs.update(cx, LogView::search);
-                true
-            }
-            _ => false,
+        match (self.page(), &self.logs, &self.yaml) {
+            (Page::Logs, Some(logs), _) => logs.update(cx, LogView::search),
+            (Page::Yaml, _, Some(yaml)) => yaml.update(cx, YamlView::search),
+            _ => return false,
         }
+        true
     }
 
     fn show_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -217,6 +222,12 @@ impl PodView {
                 logs
             });
             self.logs = Some(logs);
+        }
+        if self.page() == Page::Yaml && self.yaml.is_none() {
+            self.yaml = Some(cx.new(|cx| {
+                let (namespace, name) = (&self.namespace, &self.name);
+                YamlView::new(&self.backend, &self.cluster, namespace, name, window, cx)
+            }));
         }
         // What had the focus may be gone, and then shortcuts stop working.
         if self.focus.contains_focused(window, cx) {
@@ -658,15 +669,19 @@ impl Focusable for PodView {
 impl Render for PodView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_loading = self.details.is_none() && self.state == WatchState::Loading;
-        let logs = self.logs.clone().filter(|_| self.page() == Page::Logs);
-        let page = match logs {
-            Some(logs) => div()
+        let page = match self.page() {
+            Page::Overview => None,
+            Page::Logs => self.logs.clone().map(AnyView::from),
+            Page::Yaml => self.yaml.clone().map(AnyView::from),
+        };
+        let page = match page {
+            Some(page) => div()
                 .v_flex()
                 .children(
                     self.notice(cx)
                         .map(|notice| div().flex_shrink_0().px_3().pt_3().child(notice)),
                 )
-                .child(div().flex_1().min_h_0().child(logs)),
+                .child(div().flex_1().min_h_0().child(page)),
             None => div().child(self.overview_page(is_loading, cx)),
         };
         div()

@@ -7,6 +7,7 @@ use k8s_openapi::{
 };
 use kube::{
     Api, Client, Resource, ResourceExt,
+    core::{ApiResource, DynamicObject},
     runtime::watcher::{self, Event, watcher},
 };
 use tokio::{
@@ -16,7 +17,7 @@ use tokio::{
     time::{Instant, sleep, timeout_at},
 };
 
-use crate::{Error, PodDetails, PodEvent, PodRow};
+use crate::{Error, Manifest, PodDetails, PodEvent, PodRow};
 
 /// How long a watch request stays open before kube-rs starts the next one.
 /// A connection that dies silently, for example when the computer sleeps, is
@@ -180,6 +181,29 @@ pub(crate) fn pod(
     start(runtime, api, action, selector, limit, |pod: &Pod| {
         PodDetails::new(pod)
     })
+}
+
+/// Follows everything that Kubernetes knows about one pod, also the fields that
+/// this version of PodSight has never heard of.
+pub(crate) fn pod_manifest(
+    runtime: &Runtime,
+    client: Client,
+    namespace: &str,
+    name: &str,
+    limit: Duration,
+) -> Watch<Manifest> {
+    let kind = ApiResource::erase::<Pod>(&());
+    let api = Api::namespaced_with(client, namespace, &kind);
+    let action = format!("see the pods in namespace {namespace}");
+    let selector = Some(format!("metadata.name={name}"));
+    start(
+        runtime,
+        api,
+        action,
+        selector,
+        limit,
+        |object: &DynamicObject| Manifest::new(object, &ApiResource::erase::<Pod>(&())),
+    )
 }
 
 pub(crate) fn events(

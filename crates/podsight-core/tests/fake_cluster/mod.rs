@@ -99,7 +99,13 @@ impl FakeCluster {
     /// Also creates the namespace if it is new.
     pub fn put_pod(&self, namespace: &str, name: &str, status: &str) {
         self.shared
-            .change(|state| state.put(namespace, name, status));
+            .change(|state| state.put(namespace, name, APP, status));
+    }
+
+    /// `spec` is what goes between its braces.
+    pub fn put_pod_with_spec(&self, namespace: &str, name: &str, spec: &str, status: &str) {
+        self.shared
+            .change(|state| state.put(namespace, name, spec, status));
     }
 
     pub fn delete_pod(&self, namespace: &str, name: &str) {
@@ -213,7 +219,7 @@ impl State {
         self.logs.entry(key).or_default()
     }
 
-    fn put(&mut self, namespace: &str, name: &str, status: &str) {
+    fn put(&mut self, namespace: &str, name: &str, spec: &str, status: &str) {
         if !self.namespaces.contains_key(namespace) {
             let version = self.version + 1;
             let object = format!(
@@ -229,7 +235,7 @@ impl State {
             r#""nodeName":"worker","#
         };
         let pod = format!(
-            r#"{{"apiVersion":"v1","kind":"Pod","metadata":{{"name":"{name}","namespace":"{namespace}","uid":"uid-of-{name}","resourceVersion":"{version}","creationTimestamp":"2026-01-01T00:00:00Z"}},"spec":{{{node}{APP}}},"status":{status}}}"#
+            r#"{{"apiVersion":"v1","kind":"Pod","metadata":{{"name":"{name}","namespace":"{namespace}","uid":"uid-of-{name}","resourceVersion":"{version}","creationTimestamp":"2026-01-01T00:00:00Z"}},"spec":{{{node}{spec}}},"status":{status}}}"#
         );
         let key = (namespace.to_owned(), name.to_owned());
         let is_new = self.pods.insert(key, pod.clone()).is_none();

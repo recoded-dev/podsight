@@ -17,8 +17,8 @@ use tokio::{
 use kube::Client;
 
 use crate::{
-    Contexts, Error, LogSource, LogStream, PodDetails, PodEvent, PodWatch, Result, Watch, logs,
-    shell_path::ShellPath, watch,
+    Contexts, Error, LogSource, LogStream, Manifest, PodDetails, PodEvent, PodWatch, Result, Watch,
+    logs, shell_path::ShellPath, watch,
 };
 
 /// How long each step of a connection may take.
@@ -134,6 +134,24 @@ impl Backend {
     pub fn watch_pod(&self, cluster: &Cluster, namespace: &str, name: &str) -> Watch<PodDetails> {
         let client = cluster.client.clone();
         watch::pod(
+            &self.runtime,
+            client,
+            namespace,
+            name,
+            self.list_limit(cluster),
+        )
+    }
+
+    /// Follows how Kubernetes stores one pod. The list is empty when the pod
+    /// doesn't exist.
+    pub fn watch_pod_manifest(
+        &self,
+        cluster: &Cluster,
+        namespace: &str,
+        name: &str,
+    ) -> Watch<Manifest> {
+        let client = cluster.client.clone();
+        watch::pod_manifest(
             &self.runtime,
             client,
             namespace,
