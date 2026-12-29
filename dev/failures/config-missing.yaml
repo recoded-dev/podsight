@@ -1,0 +1,13 @@
+# CreateContainerConfigError: a ConfigMap that the container needs does not exist.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: config-missing
+spec:
+  containers:
+    - name: app
+      image: busybox:1.37
+      command: [sleep, "3600"]
+      envFrom:
+        - configMapRef:
+            name: missing-config

@@ -1,0 +1,9 @@
+# ImagePullBackOff: nothing answers at the registry's address.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: image-registry-unreachable
+spec:
+  containers:
+    - name: app
+      image: localhost:1/app:1.0

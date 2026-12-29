@@ -1,0 +1,10 @@
+# CrashLoopBackOff: the program does not exist in the image.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: crash-command-missing
+spec:
+  containers:
+    - name: app
+      image: busybox:1.37
+      command: [/app/server]

@@ -1,0 +1,14 @@
+# Pending: uses a PersistentVolumeClaim that does not exist.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pending-volume
+spec:
+  containers:
+    - name: app
+      image: busybox:1.37
+      command: [sleep, "3600"]
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: missing-claim

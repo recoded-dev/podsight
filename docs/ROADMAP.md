@@ -27,7 +27,7 @@ Finish milestones in order. Each ends in something usable.
 
 - [x] Detail panel next to the list, with containers and conditions
 - [x] Events of a pod
-- [ ] Explanations for `Pending`, `ImagePullBackOff`, `CrashLoopBackOff`, `OOMKilled` and failing probes
+- [x] Explanations for `Pending`, `ImagePullBackOff`, `CrashLoopBackOff`, `OOMKilled` and failing probes
 - [ ] Open details in a tab of their own
 - [ ] Streaming logs with container choice, and back and forward between logs and overview
 - [ ] Search in logs, and previous-container logs

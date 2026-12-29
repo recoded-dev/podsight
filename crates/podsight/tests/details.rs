@@ -27,6 +27,7 @@ async fn a_click_opens_the_details_and_they_stay_current(cx: &mut TestAppContext
     wait_for_label(cx, window, "details-status", "Running");
     assert_eq!(label(cx, window, "details-of"), "web");
     assert_eq!(label(cx, window, "container-app"), "app, Running");
+    assert_eq!(label(cx, window, "explanation"), "", "nothing is wrong");
     // The list makes room for them.
     assert_eq!(label(cx, window, ("row", 2_usize)), "web, Running");
 
@@ -35,6 +36,13 @@ async fn a_click_opens_the_details_and_they_stay_current(cx: &mut TestAppContext
     assert!(
         label(cx, window, "container-app")
             .starts_with("app, Waiting before it starts again, Restarted 14 times.")
+    );
+
+    assert_eq!(
+        label(cx, window, "explanation"),
+        "The program keeps crashing. The container app stopped with exit code 1. \
+        Only the program itself knows why. \
+        Next step: Read the logs from before the crash. The reason is usually in the last lines."
     );
 
     server.delete_pod("shop", "web");

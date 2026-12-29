@@ -52,6 +52,8 @@ A `Workspace` shows either `ClusterPicker` or the `ClusterView` of the connected
 
 `PodView` shows one pod in a panel next to the list. It is a new entity for each pod, so its watches stop when the user moves on. It asks for a list with a field selector that only this pod matches, instead of for the pod itself: a list also says when the pod is deleted, and when another one with the same name takes its place. The last details stay on screen after that. Events are found by the pod's `uid`, so they start loading once the pod is known, and never mix with those of an earlier pod. `PodTable` only has its name and status columns while the panel is open.
 
+`explain` in `podsight-core` turns a pod and its events into a cause and a next step. It is a plain function, tested with what a real cluster reported: every manifest in `dev/failures` has a recording in `crates/podsight-core/tests/failures`, written by `dev/failures/record.sh`. To add an explanation, add a manifest, record it, and add a line to the table in the tests. Kubernetes' messages aren't an API and can change, so an unknown one falls back to its own words, and recording again after a Kubernetes release shows what changed.
+
 A `KeyBinding` for the same key and context as one of gpui-kit's wins if it is added later. That is how Escape closes the panel before it clears the table's selection, and why `menu::init` comes after `gpui_kit::init`.
 
 Ages and health also change without news from the cluster, so `ClusterView` refreshes them every 30 seconds.

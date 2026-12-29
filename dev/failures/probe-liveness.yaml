@@ -1,0 +1,17 @@
+# Failing liveness probe: Kubernetes keeps restarting the container.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe-liveness
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: app
+      image: busybox:1.37
+      command: [sleep, "3600"]
+      livenessProbe:
+        httpGet:
+          path: /healthz
+          port: 8080
+        periodSeconds: 5
+        failureThreshold: 2

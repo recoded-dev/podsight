@@ -1,0 +1,381 @@
+{
+  "pod": {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+      "creationTimestamp": "2026-12-29T21:20:26Z",
+      "generation": 1,
+      "name": "image-registry-unreachable",
+      "namespace": "default",
+      "resourceVersion": "2181",
+      "uid": "d57b0947-74b8-4182-9f0f-faba242b66e6"
+    },
+    "spec": {
+      "containers": [
+        {
+          "image": "localhost:1/app:1.0",
+          "imagePullPolicy": "IfNotPresent",
+          "name": "app",
+          "resources": {},
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File",
+          "volumeMounts": [
+            {
+              "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+              "name": "kube-api-access-vmx6t",
+              "readOnly": true
+            }
+          ]
+        }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "enableServiceLinks": true,
+      "nodeName": "podsight-test-control-plane",
+      "preemptionPolicy": "PreemptLowerPriority",
+      "priority": 0,
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "serviceAccount": "default",
+      "serviceAccountName": "default",
+      "terminationGracePeriodSeconds": 30,
+      "tolerations": [
+        {
+          "effect": "NoExecute",
+          "key": "node.kubernetes.io/not-ready",
+          "operator": "Exists",
+          "tolerationSeconds": 300
+        },
+        {
+          "effect": "NoExecute",
+          "key": "node.kubernetes.io/unreachable",
+          "operator": "Exists",
+          "tolerationSeconds": 300
+        }
+      ],
+      "volumes": [
+        {
+          "name": "kube-api-access-vmx6t",
+          "projected": {
+            "defaultMode": 420,
+            "sources": [
+              {
+                "serviceAccountToken": {
+                  "expirationSeconds": 3607,
+                  "path": "token"
+                }
+              },
+              {
+                "configMap": {
+                  "items": [
+                    {
+                      "key": "ca.crt",
+                      "path": "ca.crt"
+                    }
+                  ],
+                  "name": "kube-root-ca.crt"
+                }
+              },
+              {
+                "downwardAPI": {
+                  "items": [
+                    {
+                      "fieldRef": {
+                        "apiVersion": "v1",
+                        "fieldPath": "metadata.namespace"
+                      },
+                      "path": "namespace"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "status": {
+      "conditions": [
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:20:26Z",
+          "observedGeneration": 1,
+          "status": "True",
+          "type": "PodReadyToStartContainers"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:20:26Z",
+          "observedGeneration": 1,
+          "status": "True",
+          "type": "Initialized"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:20:26Z",
+          "message": "containers with unready status: [app]",
+          "observedGeneration": 1,
+          "reason": "ContainersNotReady",
+          "status": "False",
+          "type": "Ready"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:20:26Z",
+          "message": "containers with unready status: [app]",
+          "observedGeneration": 1,
+          "reason": "ContainersNotReady",
+          "status": "False",
+          "type": "ContainersReady"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:20:26Z",
+          "observedGeneration": 1,
+          "status": "True",
+          "type": "PodScheduled"
+        }
+      ],
+      "containerStatuses": [
+        {
+          "image": "localhost:1/app:1.0",
+          "imageID": "",
+          "lastState": {},
+          "name": "app",
+          "ready": false,
+          "restartCount": 0,
+          "started": false,
+          "state": {
+            "waiting": {
+              "message": "Back-off pulling image \"localhost:1/app:1.0\": ErrImagePull: failed to pull and unpack image \"localhost:1/app:1.0\": failed to resolve reference \"localhost:1/app:1.0\": failed to do request: Head \"https://localhost:1/v2/app/manifests/1.0\": dial tcp [::1]:1: connect: connection refused",
+              "reason": "ImagePullBackOff"
+            }
+          },
+          "volumeMounts": [
+            {
+              "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+              "name": "kube-api-access-vmx6t",
+              "readOnly": true,
+              "recursiveReadOnly": "Disabled"
+            }
+          ]
+        }
+      ],
+      "hostIP": "172.29.0.3",
+      "hostIPs": [
+        {
+          "ip": "172.29.0.3"
+        }
+      ],
+      "observedGeneration": 1,
+      "phase": "Pending",
+      "podIP": "10.244.0.11",
+      "podIPs": [
+        {
+          "ip": "10.244.0.11"
+        }
+      ],
+      "qosClass": "BestEffort",
+      "resources": {},
+      "startTime": "2026-12-29T21:20:26Z"
+    }
+  },
+  "events": [
+    {
+      "apiVersion": "v1",
+      "count": 1,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:26Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "name": "image-registry-unreachable",
+        "namespace": "default",
+        "resourceVersion": "480",
+        "uid": "d57b0947-74b8-4182-9f0f-faba242b66e6"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:20:26Z",
+      "message": "Successfully assigned default/image-registry-unreachable to podsight-test-control-plane",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:26Z",
+        "name": "image-registry-unreachable.18f5d646db3329ea",
+        "namespace": "default",
+        "resourceVersion": "489",
+        "uid": "f9ab83c7-3280-4461-8e56-8b9f724c95b8"
+      },
+      "reason": "Scheduled",
+      "reportingComponent": "default-scheduler",
+      "reportingInstance": "",
+      "source": {
+        "component": "default-scheduler"
+      },
+      "type": "Normal"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 5,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:26Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "image-registry-unreachable",
+        "namespace": "default",
+        "resourceVersion": "484",
+        "uid": "d57b0947-74b8-4182-9f0f-faba242b66e6"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:23:27Z",
+      "message": "Pulling image \"localhost:1/app:1.0\"",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:26Z",
+        "name": "image-registry-unreachable.18f5d646f7dc8680",
+        "namespace": "default",
+        "resourceVersion": "1273",
+        "uid": "260566a8-2328-48b3-bd15-26f71db82fe5"
+      },
+      "reason": "Pulling",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Normal"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 5,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:31Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "image-registry-unreachable",
+        "namespace": "default",
+        "resourceVersion": "484",
+        "uid": "d57b0947-74b8-4182-9f0f-faba242b66e6"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:23:27Z",
+      "message": "Failed to pull image \"localhost:1/app:1.0\": failed to pull and unpack image \"localhost:1/app:1.0\": failed to resolve reference \"localhost:1/app:1.0\": failed to do request: Head \"https://localhost:1/v2/app/manifests/1.0\": dial tcp [::1]:1: connect: connection refused",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:31Z",
+        "name": "image-registry-unreachable.18f5d6482f2809b0",
+        "namespace": "default",
+        "resourceVersion": "1274",
+        "uid": "18bb27e9-bc06-4eeb-9764-0ddb8833d8e3"
+      },
+      "reason": "Failed",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Warning"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 5,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:31Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "image-registry-unreachable",
+        "namespace": "default",
+        "resourceVersion": "484",
+        "uid": "d57b0947-74b8-4182-9f0f-faba242b66e6"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:23:27Z",
+      "message": "Error: ErrImagePull",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:31Z",
+        "name": "image-registry-unreachable.18f5d6482f2923ea",
+        "namespace": "default",
+        "resourceVersion": "1275",
+        "uid": "82d395aa-dbc4-4059-891f-8704fdcb0d01"
+      },
+      "reason": "Failed",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Warning"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 42,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:32Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "image-registry-unreachable",
+        "namespace": "default",
+        "resourceVersion": "484",
+        "uid": "d57b0947-74b8-4182-9f0f-faba242b66e6"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:30:29Z",
+      "message": "Back-off pulling image \"localhost:1/app:1.0\"",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:32Z",
+        "name": "image-registry-unreachable.18f5d64851253299",
+        "namespace": "default",
+        "resourceVersion": "2025",
+        "uid": "fbfd221f-5fe0-457c-9319-93bd6d5662fc"
+      },
+      "reason": "BackOff",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Normal"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 43,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:32Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "image-registry-unreachable",
+        "namespace": "default",
+        "resourceVersion": "484",
+        "uid": "d57b0947-74b8-4182-9f0f-faba242b66e6"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:30:44Z",
+      "message": "Error: ImagePullBackOff",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:32Z",
+        "name": "image-registry-unreachable.18f5d6485125bc9e",
+        "namespace": "default",
+        "resourceVersion": "2055",
+        "uid": "62823e4b-dcb1-49c0-9a80-39d292916c93"
+      },
+      "reason": "Failed",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Warning"
+    }
+  ]
+}

@@ -12,6 +12,8 @@ pub struct PodEvent {
     /// One word, such as `FailedScheduling`.
     pub reason: String,
     pub message: String,
+    /// The container it is about, if it isn't about the whole pod.
+    pub container: Option<String>,
     pub count: u32,
     /// The last time it happened.
     pub at: Option<SystemTime>,
@@ -32,6 +34,7 @@ impl PodEvent {
             is_warning: event.type_.as_deref() == Some("Warning"),
             reason: event.reason.clone().unwrap_or_default(),
             message: event.message.clone().unwrap_or_default(),
+            container: container_name(event),
             count: u32::try_from(count.unwrap_or(1)).unwrap_or(1).max(1),
             at: at.or_else(|| created.map(system_time)),
         }
@@ -41,6 +44,13 @@ impl PodEvent {
     pub fn age(&self, now: SystemTime) -> Option<String> {
         Some(age(self.at?, now))
     }
+}
+
+/// Out of a path such as `spec.initContainers{migrate}`.
+fn container_name(event: &Event) -> Option<String> {
+    let path = event.involved_object.field_path.as_deref()?;
+    let (_, name) = path.split_once("ontainers{")?;
+    Some(name.strip_suffix('}')?.to_owned())
 }
 
 /// The newest event first. Kubernetes lists them by name, which says nothing.

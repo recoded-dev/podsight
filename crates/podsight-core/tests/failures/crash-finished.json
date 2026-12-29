@@ -1,0 +1,439 @@
+{
+  "pod": {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+      "creationTimestamp": "2026-12-29T21:20:25Z",
+      "generation": 1,
+      "name": "crash-finished",
+      "namespace": "default",
+      "resourceVersion": "2208",
+      "uid": "7134fadc-9ebe-452f-a8c3-6f1e8c69155e"
+    },
+    "spec": {
+      "containers": [
+        {
+          "command": [
+            "sh",
+            "-c",
+            "echo done"
+          ],
+          "image": "busybox:1.37",
+          "imagePullPolicy": "IfNotPresent",
+          "name": "app",
+          "resources": {},
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File",
+          "volumeMounts": [
+            {
+              "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+              "name": "kube-api-access-fjq2v",
+              "readOnly": true
+            }
+          ]
+        }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "enableServiceLinks": true,
+      "nodeName": "podsight-test-control-plane",
+      "preemptionPolicy": "PreemptLowerPriority",
+      "priority": 0,
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "serviceAccount": "default",
+      "serviceAccountName": "default",
+      "terminationGracePeriodSeconds": 30,
+      "tolerations": [
+        {
+          "effect": "NoExecute",
+          "key": "node.kubernetes.io/not-ready",
+          "operator": "Exists",
+          "tolerationSeconds": 300
+        },
+        {
+          "effect": "NoExecute",
+          "key": "node.kubernetes.io/unreachable",
+          "operator": "Exists",
+          "tolerationSeconds": 300
+        }
+      ],
+      "volumes": [
+        {
+          "name": "kube-api-access-fjq2v",
+          "projected": {
+            "defaultMode": 420,
+            "sources": [
+              {
+                "serviceAccountToken": {
+                  "expirationSeconds": 3607,
+                  "path": "token"
+                }
+              },
+              {
+                "configMap": {
+                  "items": [
+                    {
+                      "key": "ca.crt",
+                      "path": "ca.crt"
+                    }
+                  ],
+                  "name": "kube-root-ca.crt"
+                }
+              },
+              {
+                "downwardAPI": {
+                  "items": [
+                    {
+                      "fieldRef": {
+                        "apiVersion": "v1",
+                        "fieldPath": "metadata.namespace"
+                      },
+                      "path": "namespace"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "status": {
+      "conditions": [
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:20:26Z",
+          "observedGeneration": 1,
+          "status": "True",
+          "type": "PodReadyToStartContainers"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:20:26Z",
+          "observedGeneration": 1,
+          "status": "True",
+          "type": "Initialized"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:31:05Z",
+          "message": "containers with unready status: [app]",
+          "observedGeneration": 1,
+          "reason": "ContainersNotReady",
+          "status": "False",
+          "type": "Ready"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:31:05Z",
+          "message": "containers with unready status: [app]",
+          "observedGeneration": 1,
+          "reason": "ContainersNotReady",
+          "status": "False",
+          "type": "ContainersReady"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:20:25Z",
+          "observedGeneration": 1,
+          "status": "True",
+          "type": "PodScheduled"
+        }
+      ],
+      "containerStatuses": [
+        {
+          "containerID": "containerd://b0ec9cf8dc2877d033cb7b97692d25fb3bb9d518d24e09e79e807d1e5cb13c40",
+          "image": "docker.io/library/busybox:1.37",
+          "imageID": "docker.io/library/busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028",
+          "lastState": {
+            "terminated": {
+              "containerID": "containerd://b0ec9cf8dc2877d033cb7b97692d25fb3bb9d518d24e09e79e807d1e5cb13c40",
+              "exitCode": 0,
+              "finishedAt": "2026-12-29T21:31:05Z",
+              "reason": "Completed",
+              "startedAt": "2026-12-29T21:31:05Z"
+            }
+          },
+          "name": "app",
+          "ready": false,
+          "resources": {},
+          "restartCount": 7,
+          "started": false,
+          "state": {
+            "waiting": {
+              "message": "back-off 5m0s restarting failed container=app pod=crash-finished_default(7134fadc-9ebe-452f-a8c3-6f1e8c69155e)",
+              "reason": "CrashLoopBackOff"
+            }
+          },
+          "user": {
+            "linux": {
+              "gid": 0,
+              "supplementalGroups": [
+                0,
+                10
+              ],
+              "uid": 0
+            }
+          },
+          "volumeMounts": [
+            {
+              "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+              "name": "kube-api-access-fjq2v",
+              "readOnly": true,
+              "recursiveReadOnly": "Disabled"
+            }
+          ]
+        }
+      ],
+      "hostIP": "172.29.0.3",
+      "hostIPs": [
+        {
+          "ip": "172.29.0.3"
+        }
+      ],
+      "observedGeneration": 1,
+      "phase": "Running",
+      "podIP": "10.244.0.9",
+      "podIPs": [
+        {
+          "ip": "10.244.0.9"
+        }
+      ],
+      "qosClass": "BestEffort",
+      "resources": {},
+      "startTime": "2026-12-29T21:20:26Z"
+    }
+  },
+  "events": [
+    {
+      "apiVersion": "v1",
+      "count": 1,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:25Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "name": "crash-finished",
+        "namespace": "default",
+        "resourceVersion": "470",
+        "uid": "7134fadc-9ebe-452f-a8c3-6f1e8c69155e"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:20:25Z",
+      "message": "Successfully assigned default/crash-finished to podsight-test-control-plane",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:25Z",
+        "name": "crash-finished.18f5d646d9e24f0d",
+        "namespace": "default",
+        "resourceVersion": "473",
+        "uid": "4e8d6c48-49e1-422d-8707-77ac685e6516"
+      },
+      "reason": "Scheduled",
+      "reportingComponent": "default-scheduler",
+      "reportingInstance": "",
+      "source": {
+        "component": "default-scheduler"
+      },
+      "type": "Normal"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 1,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:26Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "crash-finished",
+        "namespace": "default",
+        "resourceVersion": "472",
+        "uid": "7134fadc-9ebe-452f-a8c3-6f1e8c69155e"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:20:26Z",
+      "message": "Pulling image \"busybox:1.37\"",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:26Z",
+        "name": "crash-finished.18f5d646f7426f65",
+        "namespace": "default",
+        "resourceVersion": "540",
+        "uid": "a5ec72d2-808c-4038-87a2-4cbdcd086a09"
+      },
+      "reason": "Pulling",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Normal"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 1,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:31Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "crash-finished",
+        "namespace": "default",
+        "resourceVersion": "472",
+        "uid": "7134fadc-9ebe-452f-a8c3-6f1e8c69155e"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:20:31Z",
+      "message": "Successfully pulled image \"busybox:1.37\" in 585ms (5.231s including waiting). Image size: 1911167 bytes.",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:31Z",
+        "name": "crash-finished.18f5d6482f0f491a",
+        "namespace": "default",
+        "resourceVersion": "612",
+        "uid": "4966867c-eb32-4d6b-b989-525458097e08"
+      },
+      "reason": "Pulled",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Normal"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 8,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:31Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "crash-finished",
+        "namespace": "default",
+        "resourceVersion": "472",
+        "uid": "7134fadc-9ebe-452f-a8c3-6f1e8c69155e"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:31:05Z",
+      "message": "Container created",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:31Z",
+        "name": "crash-finished.18f5d6482f77b315",
+        "namespace": "default",
+        "resourceVersion": "2086",
+        "uid": "4ef97f06-a22a-49a3-a99a-5e1b36cf1b52"
+      },
+      "reason": "Created",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Normal"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 8,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:31Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "crash-finished",
+        "namespace": "default",
+        "resourceVersion": "472",
+        "uid": "7134fadc-9ebe-452f-a8c3-6f1e8c69155e"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:31:05Z",
+      "message": "Container started",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:31Z",
+        "name": "crash-finished.18f5d648310221da",
+        "namespace": "default",
+        "resourceVersion": "2087",
+        "uid": "9dcbd886-173a-44e4-89e9-22d25ac93734"
+      },
+      "reason": "Started",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Normal"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 7,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:32Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "crash-finished",
+        "namespace": "default",
+        "resourceVersion": "472",
+        "uid": "7134fadc-9ebe-452f-a8c3-6f1e8c69155e"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:31:05Z",
+      "message": "Container image \"busybox:1.37\" already present on machine and can be accessed by the pod",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:32Z",
+        "name": "crash-finished.18f5d648511a3425",
+        "namespace": "default",
+        "resourceVersion": "2085",
+        "uid": "4edaf725-2805-4177-a174-53ae2c6375bd"
+      },
+      "reason": "Pulled",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Normal"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 17,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:33Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "crash-finished",
+        "namespace": "default",
+        "resourceVersion": "472",
+        "uid": "7134fadc-9ebe-452f-a8c3-6f1e8c69155e"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:34:30Z",
+      "message": "Back-off restarting failed container app in pod crash-finished_default(7134fadc-9ebe-452f-a8c3-6f1e8c69155e)",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:33Z",
+        "name": "crash-finished.18f5d6488cf3e992",
+        "namespace": "default",
+        "resourceVersion": "2423",
+        "uid": "c6d975cd-ddf2-4518-9507-639886631699"
+      },
+      "reason": "BackOff",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Warning"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+# Failing startup probe: the container never counts as started.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe-startup
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: app
+      image: busybox:1.37
+      command: [sleep, "3600"]
+      startupProbe:
+        tcpSocket:
+          port: 8080
+        periodSeconds: 5
+        failureThreshold: 3

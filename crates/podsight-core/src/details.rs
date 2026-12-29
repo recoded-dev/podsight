@@ -24,12 +24,16 @@ pub struct PodDetails {
     /// In the order in which they start.
     pub containers: Vec<Container>,
     pub conditions: Vec<PodCondition>,
+    /// Why the whole pod is in its state, such as when it was evicted.
+    pub message: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Container {
     pub name: String,
     pub image: String,
+    /// As written in the pod, such as `512Mi`.
+    pub memory_limit: Option<String>,
     pub role: ContainerRole,
     pub state: ContainerState,
     pub is_ready: bool,
@@ -73,6 +77,8 @@ pub struct Exit {
 /// One of the steps on a pod's way to being ready.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PodCondition {
+    /// Kubernetes' own name for it, such as `PodScheduled`.
+    pub kind: String,
     /// In plain words.
     pub name: String,
     pub is_met: bool,
@@ -92,6 +98,7 @@ impl PodDetails {
             owner: owner.map(|owner| format!("{} {}", owner.kind, owner.name)),
             containers: containers(pod, &status),
             conditions: conditions(&status),
+            message: status.message.filter(|message| !message.is_empty()),
         }
     }
 }
@@ -128,6 +135,11 @@ impl Container {
         Self {
             name: spec.name.clone(),
             image: spec.image.clone().unwrap_or_default(),
+            memory_limit: spec
+                .resources
+                .as_ref()
+                .and_then(|resources| resources.limits.as_ref()?.get("memory"))
+                .map(|limit| limit.0.clone()),
             role,
             state: if let Some(exit) = &state.terminated {
                 ContainerState::Stopped(Exit::new(exit))
@@ -217,6 +229,7 @@ fn conditions(status: &PodStatus) -> Vec<PodCondition> {
     let conditions = conditions.into_iter().map(|condition| {
         let is_met = condition.status == "True";
         PodCondition {
+            kind: condition.type_.clone(),
             name: match place(&condition.type_) {
                 Some(place) => STEPS[place].1.to_owned(),
                 None => condition.type_.clone(),

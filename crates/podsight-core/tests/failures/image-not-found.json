@@ -1,0 +1,381 @@
+{
+  "pod": {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+      "creationTimestamp": "2026-12-29T21:20:26Z",
+      "generation": 1,
+      "name": "image-not-found",
+      "namespace": "default",
+      "resourceVersion": "2162",
+      "uid": "33e36763-02a0-485b-92d5-42c960f54499"
+    },
+    "spec": {
+      "containers": [
+        {
+          "image": "busybox:no-such-tag",
+          "imagePullPolicy": "IfNotPresent",
+          "name": "app",
+          "resources": {},
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File",
+          "volumeMounts": [
+            {
+              "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+              "name": "kube-api-access-gv2st",
+              "readOnly": true
+            }
+          ]
+        }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "enableServiceLinks": true,
+      "nodeName": "podsight-test-control-plane",
+      "preemptionPolicy": "PreemptLowerPriority",
+      "priority": 0,
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "serviceAccount": "default",
+      "serviceAccountName": "default",
+      "terminationGracePeriodSeconds": 30,
+      "tolerations": [
+        {
+          "effect": "NoExecute",
+          "key": "node.kubernetes.io/not-ready",
+          "operator": "Exists",
+          "tolerationSeconds": 300
+        },
+        {
+          "effect": "NoExecute",
+          "key": "node.kubernetes.io/unreachable",
+          "operator": "Exists",
+          "tolerationSeconds": 300
+        }
+      ],
+      "volumes": [
+        {
+          "name": "kube-api-access-gv2st",
+          "projected": {
+            "defaultMode": 420,
+            "sources": [
+              {
+                "serviceAccountToken": {
+                  "expirationSeconds": 3607,
+                  "path": "token"
+                }
+              },
+              {
+                "configMap": {
+                  "items": [
+                    {
+                      "key": "ca.crt",
+                      "path": "ca.crt"
+                    }
+                  ],
+                  "name": "kube-root-ca.crt"
+                }
+              },
+              {
+                "downwardAPI": {
+                  "items": [
+                    {
+                      "fieldRef": {
+                        "apiVersion": "v1",
+                        "fieldPath": "metadata.namespace"
+                      },
+                      "path": "namespace"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "status": {
+      "conditions": [
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:20:26Z",
+          "observedGeneration": 1,
+          "status": "True",
+          "type": "PodReadyToStartContainers"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:20:26Z",
+          "observedGeneration": 1,
+          "status": "True",
+          "type": "Initialized"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:20:26Z",
+          "message": "containers with unready status: [app]",
+          "observedGeneration": 1,
+          "reason": "ContainersNotReady",
+          "status": "False",
+          "type": "Ready"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:20:26Z",
+          "message": "containers with unready status: [app]",
+          "observedGeneration": 1,
+          "reason": "ContainersNotReady",
+          "status": "False",
+          "type": "ContainersReady"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:20:26Z",
+          "observedGeneration": 1,
+          "status": "True",
+          "type": "PodScheduled"
+        }
+      ],
+      "containerStatuses": [
+        {
+          "image": "busybox:no-such-tag",
+          "imageID": "",
+          "lastState": {},
+          "name": "app",
+          "ready": false,
+          "restartCount": 0,
+          "started": false,
+          "state": {
+            "waiting": {
+              "message": "Back-off pulling image \"busybox:no-such-tag\": ErrImagePull: rpc error: code = NotFound desc = failed to pull and unpack image \"docker.io/library/busybox:no-such-tag\": failed to resolve reference \"docker.io/library/busybox:no-such-tag\": docker.io/library/busybox:no-such-tag: not found",
+              "reason": "ImagePullBackOff"
+            }
+          },
+          "volumeMounts": [
+            {
+              "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+              "name": "kube-api-access-gv2st",
+              "readOnly": true,
+              "recursiveReadOnly": "Disabled"
+            }
+          ]
+        }
+      ],
+      "hostIP": "172.29.0.3",
+      "hostIPs": [
+        {
+          "ip": "172.29.0.3"
+        }
+      ],
+      "observedGeneration": 1,
+      "phase": "Pending",
+      "podIP": "10.244.0.10",
+      "podIPs": [
+        {
+          "ip": "10.244.0.10"
+        }
+      ],
+      "qosClass": "BestEffort",
+      "resources": {},
+      "startTime": "2026-12-29T21:20:26Z"
+    }
+  },
+  "events": [
+    {
+      "apiVersion": "v1",
+      "count": 1,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:26Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "name": "image-not-found",
+        "namespace": "default",
+        "resourceVersion": "478",
+        "uid": "33e36763-02a0-485b-92d5-42c960f54499"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:20:26Z",
+      "message": "Successfully assigned default/image-not-found to podsight-test-control-plane",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:26Z",
+        "name": "image-not-found.18f5d646dacc5ef9",
+        "namespace": "default",
+        "resourceVersion": "482",
+        "uid": "f9661373-9425-432b-82bc-fefe0650e9ce"
+      },
+      "reason": "Scheduled",
+      "reportingComponent": "default-scheduler",
+      "reportingInstance": "",
+      "source": {
+        "component": "default-scheduler"
+      },
+      "type": "Normal"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 5,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:26Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "image-not-found",
+        "namespace": "default",
+        "resourceVersion": "479",
+        "uid": "33e36763-02a0-485b-92d5-42c960f54499"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:23:15Z",
+      "message": "Pulling image \"busybox:no-such-tag\"",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:26Z",
+        "name": "image-not-found.18f5d646f5a8ba4e",
+        "namespace": "default",
+        "resourceVersion": "1220",
+        "uid": "b84e1302-7e57-4610-8855-b33e0eea0000"
+      },
+      "reason": "Pulling",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Normal"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 5,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:30Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "image-not-found",
+        "namespace": "default",
+        "resourceVersion": "479",
+        "uid": "33e36763-02a0-485b-92d5-42c960f54499"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:23:15Z",
+      "message": "Failed to pull image \"busybox:no-such-tag\": rpc error: code = NotFound desc = failed to pull and unpack image \"docker.io/library/busybox:no-such-tag\": failed to resolve reference \"docker.io/library/busybox:no-such-tag\": docker.io/library/busybox:no-such-tag: not found",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:30Z",
+        "name": "image-not-found.18f5d647e6cab4d3",
+        "namespace": "default",
+        "resourceVersion": "1223",
+        "uid": "66e8e1d9-70c0-4743-a5be-daf789300614"
+      },
+      "reason": "Failed",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Warning"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 5,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:30Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "image-not-found",
+        "namespace": "default",
+        "resourceVersion": "479",
+        "uid": "33e36763-02a0-485b-92d5-42c960f54499"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:23:15Z",
+      "message": "Error: ErrImagePull",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:30Z",
+        "name": "image-not-found.18f5d647e6cbc0e4",
+        "namespace": "default",
+        "resourceVersion": "1224",
+        "uid": "69aa5e4d-0353-4ddb-bab3-5702fc0bf987"
+      },
+      "reason": "Failed",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Warning"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 41,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:31Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "image-not-found",
+        "namespace": "default",
+        "resourceVersion": "479",
+        "uid": "33e36763-02a0-485b-92d5-42c960f54499"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:30:33Z",
+      "message": "Back-off pulling image \"busybox:no-such-tag\"",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:31Z",
+        "name": "image-not-found.18f5d6481544ab92",
+        "namespace": "default",
+        "resourceVersion": "2031",
+        "uid": "ab133b9a-d42d-469e-89ee-082ddd6df8ae"
+      },
+      "reason": "BackOff",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Normal"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 41,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:31Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "image-not-found",
+        "namespace": "default",
+        "resourceVersion": "479",
+        "uid": "33e36763-02a0-485b-92d5-42c960f54499"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:30:33Z",
+      "message": "Error: ImagePullBackOff",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:31Z",
+        "name": "image-not-found.18f5d648154503f3",
+        "namespace": "default",
+        "resourceVersion": "2032",
+        "uid": "4a6fa8c5-07b0-45b2-8491-d90180b08f43"
+      },
+      "reason": "Failed",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Warning"
+    }
+  ]
+}

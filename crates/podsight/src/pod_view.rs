@@ -18,11 +18,12 @@ use gpui_kit::{
 };
 use podsight_core::{
     Backend, Cluster, Container, ContainerRole, ContainerState, PodCondition, PodDetails, PodEvent,
-    PodRow, WatchState, WatchedList, newest_first,
+    PodRow, WatchState, WatchedList, explain, newest_first,
 };
 
 use crate::{
     event_row::event_row,
+    explanation_box::explanation_box,
     status::status_label,
     text::{LINE_HEIGHT, line_icon, text},
 };
@@ -227,9 +228,15 @@ impl PodView {
             ("Created by", details.owner.clone()),
             ("IP address", details.ip.clone()),
         ];
+        // Events can change the explanation, so wait until they are there.
+        let events = self.events.as_ref().map(|events| &events.list);
+        let explanation = events
+            .filter(|events| events.state != WatchState::Loading)
+            .and_then(|events| explain(details, &events.items, now));
         div()
             .v_flex()
             .gap_5()
+            .children(explanation.map(|explanation| explanation_box(&explanation, cx)))
             .child(
                 div()
                     .v_flex()

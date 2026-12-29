@@ -1,0 +1,9 @@
+# ImagePullBackOff: the image exists, but not with this tag.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: image-not-found
+spec:
+  containers:
+    - name: app
+      image: busybox:no-such-tag

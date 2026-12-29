@@ -1,0 +1,12 @@
+# Pending: only accepts nodes with a label that no node has.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pending-node-selector
+spec:
+  nodeSelector:
+    disk: fast
+  containers:
+    - name: app
+      image: busybox:1.37
+      command: [sleep, "3600"]

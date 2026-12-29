@@ -1,0 +1,13 @@
+# OOMKilled: uses more memory than its limit.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: out-of-memory
+spec:
+  containers:
+    - name: app
+      image: busybox:1.37
+      command: [sh, -c, "echo loading everything; tail /dev/zero"]
+      resources:
+        limits:
+          memory: 32Mi

@@ -1,0 +1,466 @@
+{
+  "pod": {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+      "creationTimestamp": "2026-12-29T21:20:26Z",
+      "generation": 1,
+      "name": "out-of-memory",
+      "namespace": "default",
+      "resourceVersion": "2276",
+      "uid": "62c864dc-a768-4fac-a868-b456a256617d"
+    },
+    "spec": {
+      "containers": [
+        {
+          "command": [
+            "sh",
+            "-c",
+            "echo loading everything; tail /dev/zero"
+          ],
+          "image": "busybox:1.37",
+          "imagePullPolicy": "IfNotPresent",
+          "name": "app",
+          "resources": {
+            "limits": {
+              "memory": "32Mi"
+            },
+            "requests": {
+              "memory": "32Mi"
+            }
+          },
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File",
+          "volumeMounts": [
+            {
+              "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+              "name": "kube-api-access-s4bc7",
+              "readOnly": true
+            }
+          ]
+        }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "enableServiceLinks": true,
+      "nodeName": "podsight-test-control-plane",
+      "preemptionPolicy": "PreemptLowerPriority",
+      "priority": 0,
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "serviceAccount": "default",
+      "serviceAccountName": "default",
+      "terminationGracePeriodSeconds": 30,
+      "tolerations": [
+        {
+          "effect": "NoExecute",
+          "key": "node.kubernetes.io/not-ready",
+          "operator": "Exists",
+          "tolerationSeconds": 300
+        },
+        {
+          "effect": "NoExecute",
+          "key": "node.kubernetes.io/unreachable",
+          "operator": "Exists",
+          "tolerationSeconds": 300
+        }
+      ],
+      "volumes": [
+        {
+          "name": "kube-api-access-s4bc7",
+          "projected": {
+            "defaultMode": 420,
+            "sources": [
+              {
+                "serviceAccountToken": {
+                  "expirationSeconds": 3607,
+                  "path": "token"
+                }
+              },
+              {
+                "configMap": {
+                  "items": [
+                    {
+                      "key": "ca.crt",
+                      "path": "ca.crt"
+                    }
+                  ],
+                  "name": "kube-root-ca.crt"
+                }
+              },
+              {
+                "downwardAPI": {
+                  "items": [
+                    {
+                      "fieldRef": {
+                        "apiVersion": "v1",
+                        "fieldPath": "metadata.namespace"
+                      },
+                      "path": "namespace"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "status": {
+      "allocatedResources": {
+        "memory": "32Mi"
+      },
+      "conditions": [
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:20:26Z",
+          "observedGeneration": 1,
+          "status": "True",
+          "type": "PodReadyToStartContainers"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:20:26Z",
+          "observedGeneration": 1,
+          "status": "True",
+          "type": "Initialized"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:31:20Z",
+          "message": "containers with unready status: [app]",
+          "observedGeneration": 1,
+          "reason": "ContainersNotReady",
+          "status": "False",
+          "type": "Ready"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:31:20Z",
+          "message": "containers with unready status: [app]",
+          "observedGeneration": 1,
+          "reason": "ContainersNotReady",
+          "status": "False",
+          "type": "ContainersReady"
+        },
+        {
+          "lastProbeTime": null,
+          "lastTransitionTime": "2026-12-29T21:20:26Z",
+          "observedGeneration": 1,
+          "status": "True",
+          "type": "PodScheduled"
+        }
+      ],
+      "containerStatuses": [
+        {
+          "allocatedResources": {
+            "memory": "32Mi"
+          },
+          "containerID": "containerd://9ac1dfd270bbb93b4528f85da6693d61496c53bc04c867b1f19319e4b61554a7",
+          "image": "docker.io/library/busybox:1.37",
+          "imageID": "docker.io/library/busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028",
+          "lastState": {
+            "terminated": {
+              "containerID": "containerd://9ac1dfd270bbb93b4528f85da6693d61496c53bc04c867b1f19319e4b61554a7",
+              "exitCode": 137,
+              "finishedAt": "2026-12-29T21:31:20Z",
+              "reason": "OOMKilled",
+              "startedAt": "2026-12-29T21:31:20Z"
+            }
+          },
+          "name": "app",
+          "ready": false,
+          "resources": {
+            "limits": {
+              "memory": "32Mi"
+            },
+            "requests": {
+              "memory": "32Mi"
+            }
+          },
+          "restartCount": 7,
+          "started": false,
+          "state": {
+            "waiting": {
+              "message": "back-off 5m0s restarting failed container=app pod=out-of-memory_default(62c864dc-a768-4fac-a868-b456a256617d)",
+              "reason": "CrashLoopBackOff"
+            }
+          },
+          "user": {
+            "linux": {
+              "gid": 0,
+              "supplementalGroups": [
+                0,
+                10
+              ],
+              "uid": 0
+            }
+          },
+          "volumeMounts": [
+            {
+              "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+              "name": "kube-api-access-s4bc7",
+              "readOnly": true,
+              "recursiveReadOnly": "Disabled"
+            }
+          ]
+        }
+      ],
+      "hostIP": "172.29.0.3",
+      "hostIPs": [
+        {
+          "ip": "172.29.0.3"
+        }
+      ],
+      "observedGeneration": 1,
+      "phase": "Running",
+      "podIP": "10.244.0.12",
+      "podIPs": [
+        {
+          "ip": "10.244.0.12"
+        }
+      ],
+      "qosClass": "Burstable",
+      "resources": {
+        "limits": {
+          "memory": "32Mi"
+        },
+        "requests": {
+          "memory": "32Mi"
+        }
+      },
+      "startTime": "2026-12-29T21:20:26Z"
+    }
+  },
+  "events": [
+    {
+      "apiVersion": "v1",
+      "count": 1,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:26Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "name": "out-of-memory",
+        "namespace": "default",
+        "resourceVersion": "485",
+        "uid": "62c864dc-a768-4fac-a868-b456a256617d"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:20:26Z",
+      "message": "Successfully assigned default/out-of-memory to podsight-test-control-plane",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:26Z",
+        "name": "out-of-memory.18f5d646db4a6a8d",
+        "namespace": "default",
+        "resourceVersion": "490",
+        "uid": "5d48e8a8-56c0-4336-a014-37b2db5712b2"
+      },
+      "reason": "Scheduled",
+      "reportingComponent": "default-scheduler",
+      "reportingInstance": "",
+      "source": {
+        "component": "default-scheduler"
+      },
+      "type": "Normal"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 1,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:26Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "out-of-memory",
+        "namespace": "default",
+        "resourceVersion": "487",
+        "uid": "62c864dc-a768-4fac-a868-b456a256617d"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:20:26Z",
+      "message": "Pulling image \"busybox:1.37\"",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:26Z",
+        "name": "out-of-memory.18f5d646f7e5e519",
+        "namespace": "default",
+        "resourceVersion": "543",
+        "uid": "8a1f77c1-0531-4157-927a-cda8487d7d52"
+      },
+      "reason": "Pulling",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Normal"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 1,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:32Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "out-of-memory",
+        "namespace": "default",
+        "resourceVersion": "487",
+        "uid": "62c864dc-a768-4fac-a868-b456a256617d"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:20:32Z",
+      "message": "Successfully pulled image \"busybox:1.37\" in 662ms (5.884s including waiting). Image size: 1911167 bytes.",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:32Z",
+        "name": "out-of-memory.18f5d64856a5e222",
+        "namespace": "default",
+        "resourceVersion": "630",
+        "uid": "3e568eaf-94df-4de4-8956-77d6bf102511"
+      },
+      "reason": "Pulled",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Normal"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 8,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:32Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "out-of-memory",
+        "namespace": "default",
+        "resourceVersion": "487",
+        "uid": "62c864dc-a768-4fac-a868-b456a256617d"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:31:20Z",
+      "message": "Container created",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:32Z",
+        "name": "out-of-memory.18f5d64856fd538d",
+        "namespace": "default",
+        "resourceVersion": "2122",
+        "uid": "4febeddb-c2cc-4820-ba82-9f3f6e484e0d"
+      },
+      "reason": "Created",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Normal"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 8,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:32Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "out-of-memory",
+        "namespace": "default",
+        "resourceVersion": "487",
+        "uid": "62c864dc-a768-4fac-a868-b456a256617d"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:31:20Z",
+      "message": "Container started",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:32Z",
+        "name": "out-of-memory.18f5d64858a4e69c",
+        "namespace": "default",
+        "resourceVersion": "2123",
+        "uid": "f7c10617-00eb-4e54-8e32-d74be465ee29"
+      },
+      "reason": "Started",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Normal"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 7,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:33Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "out-of-memory",
+        "namespace": "default",
+        "resourceVersion": "487",
+        "uid": "62c864dc-a768-4fac-a868-b456a256617d"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:31:20Z",
+      "message": "Container image \"busybox:1.37\" already present on machine and can be accessed by the pod",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:33Z",
+        "name": "out-of-memory.18f5d6488cead7f4",
+        "namespace": "default",
+        "resourceVersion": "2121",
+        "uid": "ba3b9e60-713c-477a-94db-2ee79c959857"
+      },
+      "reason": "Pulled",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Normal"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 16,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-29T21:20:34Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "fieldPath": "spec.containers{app}",
+        "kind": "Pod",
+        "name": "out-of-memory",
+        "namespace": "default",
+        "resourceVersion": "487",
+        "uid": "62c864dc-a768-4fac-a868-b456a256617d"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-29T21:34:11Z",
+      "message": "Back-off restarting failed container app in pod out-of-memory_default(62c864dc-a768-4fac-a868-b456a256617d)",
+      "metadata": {
+        "creationTimestamp": "2026-12-29T21:20:34Z",
+        "name": "out-of-memory.18f5d648c8a5ec65",
+        "namespace": "default",
+        "resourceVersion": "2396",
+        "uid": "5daf17cc-d51e-44bf-a58c-84db18490279"
+      },
+      "reason": "BackOff",
+      "reportingComponent": "kubelet",
+      "reportingInstance": "podsight-test-control-plane",
+      "source": {
+        "component": "kubelet",
+        "host": "podsight-test-control-plane"
+      },
+      "type": "Warning"
+    }
+  ]
+}

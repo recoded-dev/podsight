@@ -1,0 +1,9 @@
+# ImagePullBackOff: the image is private or does not exist.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: image-denied
+spec:
+  containers:
+    - name: app
+      image: busybox-with-a-typo:1.37

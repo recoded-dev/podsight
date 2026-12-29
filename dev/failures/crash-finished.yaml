@@ -1,0 +1,10 @@
+# CrashLoopBackOff: the program finishes without an error, but a pod keeps restarting it.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: crash-finished
+spec:
+  containers:
+    - name: app
+      image: busybox:1.37
+      command: [sh, -c, "echo done"]

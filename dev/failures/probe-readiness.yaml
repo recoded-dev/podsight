@@ -1,0 +1,14 @@
+# Failing readiness probe: the pod runs, but gets no traffic.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe-readiness
+spec:
+  containers:
+    - name: app
+      image: busybox:1.37
+      command: [sleep, "3600"]
+      readinessProbe:
+        exec:
+          command: [cat, /tmp/ready]
+        periodSeconds: 5

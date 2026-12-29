@@ -10,6 +10,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com) and [Semanti
 - Open several workspaces next to each other, each with its own cluster and namespace. The ones in the background stay current and show how many pods need attention. ⌘T opens one, ⌘W closes it and ⌘1 to ⌘9 switch between them (Ctrl on Windows and Linux).
 - See a cluster's pods, updated live, with the same status words as `kubectl`. Pods that need attention come first: failing ones, and ones that take more than a minute to start or stop.
 - Click a pod, or press Enter on it, to see its containers, conditions and events next to the list, updated live. The arrow keys then move through the pods, and Escape closes the details.
+- When a pod has a problem, its details start with the cause in plain words and what to do next: pods that no node can run, images that cannot be downloaded, crashes, too little memory, failing probes, and missing ConfigMaps and Secrets. Other problems show what Kubernetes itself says.
 - Group pods by health, namespace or node, and filter them by name.
 - Click a column's title to sort the pods, and again to turn the order around. Groups stay in place, so problems stay on top.
 - Switch between namespaces next to the other pod filters, or tick several to see them together. If you are not allowed to list them, type the name. If you may not see one of them, PodSight says so and still shows the others.
