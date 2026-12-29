@@ -2,7 +2,10 @@
 
 mod support;
 
-use gpui_kit::{AnyWindowHandle, TestAppContext, test::TestWindowExt};
+use gpui_kit::{
+    AnyWindowHandle, Pixels, TestAppContext, point, px,
+    test::{ClickOptions, TestWindowExt},
+};
 use support::{
     click, contexts,
     fake_cluster::{CRASHING, FakeCluster, PENDING, RUNNING},
@@ -255,4 +258,84 @@ async fn reconnecting_keeps_the_namespace(cx: &mut TestAppContext) {
     click(cx, window, "reconnect");
     wait_for_label(cx, window, "status", "Live");
     assert_eq!(rows(cx, window), ["Healthy, 1", "web"]);
+}
+
+/// Where the divider on the right of a column is.
+fn divider(cx: &mut TestAppContext, window: AnyWindowHandle, column: usize) -> Pixels {
+    with_window(cx, window, |window, _| {
+        window.find(("col-header", column)).bounds().right()
+    })
+}
+
+/// Drags the divider on the right of a column, and returns where it was and
+/// where it is now.
+fn drag_divider(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    column: usize,
+    distance: Pixels,
+) -> (Pixels, Pixels) {
+    let before = divider(cx, window, column);
+    with_window(cx, window, |window, cx| {
+        let header = window.find(("col-header", column)).bounds();
+        let from = point(header.right() - px(1.), header.center().y);
+        window.drag(from, from + point(distance, px(0.)), cx);
+    });
+    cx.run_until_parked();
+    (before, divider(cx, window, column))
+}
+
+#[gpui_kit::test]
+async fn a_divider_follows_the_pointer(cx: &mut TestAppContext) {
+    let server = FakeCluster::start();
+    server.put_pod("shop", "web", RUNNING);
+    let window = open_cluster(cx, &server).await;
+
+    // The name column, the first one after it, and one in the middle.
+    for column in [0, 1, 3] {
+        let before_it = (0..column).map(|other| divider(cx, window, other));
+        let others: Vec<_> = before_it.collect();
+        for distance in [px(40.), px(-30.)] {
+            let (before, after) = drag_divider(cx, window, column, distance);
+            assert!(
+                (after - before - distance).abs() < px(1.),
+                "divider {column} went from {before} to {after}, the pointer moved {distance}"
+            );
+        }
+        for (other, before) in others.into_iter().enumerate() {
+            assert_eq!(divider(cx, window, other), before, "divider {other} moved");
+        }
+    }
+
+    // An update asks for the columns again, which keeps the widths.
+    let widths: Vec<_> = (0..5).map(|column| divider(cx, window, column)).collect();
+    server.put_pod("shop", "api", RUNNING);
+    wait_for_label(cx, window, "pod-count", "2");
+    let after: Vec<_> = (0..5).map(|column| divider(cx, window, column)).collect();
+    assert_eq!(after, widths);
+}
+
+#[gpui_kit::test]
+async fn a_double_click_on_a_divider_fits_the_column(cx: &mut TestAppContext) {
+    let server = FakeCluster::start();
+    server.put_pod("shop", "a-pod-with-quite-a-long-name-0", RUNNING);
+    let window = open_cluster(cx, &server).await;
+
+    let mut fit = |column| {
+        with_window(cx, window, |window, cx| {
+            let id = ("col-header", column);
+            let header = window.find(id).bounds().size;
+            let edge = point(header.width - px(1.), header.height / 2.);
+            let twice = ClickOptions::new().with_count(2).with_offset(edge);
+            window.click_with_options(id, twice, cx);
+        });
+        cx.run_until_parked();
+        with_window(cx, window, |window, _| {
+            window.find(("col-header", column)).bounds().size.width
+        })
+    };
+    let (name, namespace) = (fit(0_usize), fit(1));
+    assert!(namespace < px(140.), "{namespace} for a short text");
+    assert!(name > namespace * 1.5, "{name} for a long text");
+    assert!(name < px(500.), "{name} is more than the text needs");
 }

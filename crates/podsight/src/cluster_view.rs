@@ -2,8 +2,9 @@ use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, Role, SharedString, Styled, Subscription, Task, Window,
+    MouseDownEvent, ParentElement, Render, Role, SharedString, Styled, Subscription, Task, Window,
     base::TestSupportExt,
+    canvas,
     component::{
         ActiveTheme, Icon, IconName, Sizable, StyledExt,
         alert::Alert,
@@ -48,11 +49,12 @@ pub struct ClusterView {
     /// The table row selected last, to know which way the selection moves.
     selected: usize,
     table: Entity<TableState<PodTable>>,
+    has_resized_columns: bool,
     /// Replacing this stops the previous watch.
     _watching: Task<()>,
     _watching_namespaces: Task<()>,
     _ticking: Task<()>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 pub enum ClusterEvent {
@@ -113,11 +115,20 @@ impl ClusterView {
                 }
             }),
             cx.subscribe(&table, |this, table, event, cx| match event {
-                TableEvent::ColumnWidthsChanged(widths) => table.update(cx, |table, _| {
-                    table.delegate_mut().widths = Some(widths.clone());
-                }),
+                TableEvent::ColumnWidthsChanged(widths) => {
+                    this.has_resized_columns = true;
+                    table.update(cx, |table, _| {
+                        table.delegate_mut().widths = Some(widths.clone());
+                    });
+                }
                 TableEvent::SelectRow(row) => this.skip_heading(*row, cx),
                 _ => {}
+            }),
+            cx.observe_window_bounds(window, |this, _, cx| {
+                let is_held = this.table.read(cx).delegate().widths.is_some();
+                if is_held && !this.has_resized_columns {
+                    this.update_table(cx, |table| table.widths = None);
+                }
             }),
         ];
         let mut this = Self {
@@ -132,6 +143,7 @@ impl ClusterView {
             filter,
             selected: 0,
             table,
+            has_resized_columns: false,
             _watching: Task::ready(()),
             _ticking: cx.spawn(async move |this, cx| {
                 loop {
@@ -265,6 +277,36 @@ impl ClusterView {
         });
         self.selected = self.table.read(cx).selected_row().unwrap_or(self.selected);
         cx.notify();
+    }
+
+    /// The name column fills the space that the others leave. If it still did
+    /// that while the user makes another column wider, the name would shrink
+    /// and the divider would stay in its place, instead of following the
+    /// pointer. So from the first press on, every column keeps its width.
+    fn hold_column_widths(&mut self, cx: &mut Context<Self>) {
+        let table = self.table.read(cx);
+        if table.delegate().widths.is_none() {
+            let widths = (0..).map_while(|column| table.col_width(column)).collect();
+            self.update_table(cx, |table| table.widths = Some(widths));
+        }
+    }
+
+    /// Notices a press before the table does. An element can't do this with
+    /// its own listener, because the dividers keep the pointer for themselves.
+    fn press_listener(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.weak_entity();
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                    if phase.capture() && bounds.contains(&event.position) {
+                        this.update(cx, |this, cx| this.hold_column_widths(cx)).ok();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
     }
 
     /// Headings are rows too, but there is nothing to select in them.
@@ -503,11 +545,16 @@ impl Render for ClusterView {
                     .child(self.toolbar(cx))
                     .children(self.problem(cx))
                     .child(
-                        div().flex_1().min_h_0().child(
-                            DataTable::new(&self.table)
-                                .accessibility_label("Pods")
-                                .bordered(false),
-                        ),
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(
+                                DataTable::new(&self.table)
+                                    .accessibility_label("Pods")
+                                    .bordered(false),
+                            )
+                            .child(self.press_listener(cx)),
                     )
                     .child(
                         StatusBar::new()

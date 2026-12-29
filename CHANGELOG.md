@@ -17,6 +17,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com) and [Semanti
 
 ### Fixed
 
+- Dividers between columns follow the pointer. The name column can be resized too, and a double-click on a divider fits the column to its text.
 - ⌘Q quits PodSight (Ctrl+Q on Windows and Linux), and so does closing its window. On macOS there is now a menu bar.
 
 ### Security

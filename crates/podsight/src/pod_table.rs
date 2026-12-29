@@ -1,14 +1,14 @@
 use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 
 use gpui_kit::{
-    AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, Pixels,
+    AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, Pixels, Rems,
     SharedString, Stateful, Styled, Window,
     base::SelectionKey,
     component::{
-        ActiveTheme, Icon, IconName, Sizable, StyledExt,
+        ActiveTheme, Icon, IconName, StyledExt,
         table::{Column, TableDelegate, TableState},
     },
-    div, px,
+    div, px, rems,
 };
 use podsight_core::{Health, PodRow};
 
@@ -18,6 +18,9 @@ const STATUS: usize = 2;
 const RESTARTS: usize = 3;
 const AGE: usize = 4;
 const NODE: usize = 5;
+
+const STATUS_ICON: Rems = Rems(0.875);
+const STATUS_GAP: Rems = Rems(0.5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grouping {
@@ -96,8 +99,9 @@ pub struct PodTable {
     now: SystemTime,
     pub is_loading: bool,
     pub empty_message: SharedString,
-    /// Set once the user has resized a column. Every update asks for the
-    /// columns again, which would undo that.
+    /// The width of every column. Until this is set, the name fills the space
+    /// that the others leave. Every update asks for the columns again, which
+    /// would otherwise undo what the user did.
     pub widths: Option<Vec<Pixels>>,
 }
 
@@ -189,10 +193,7 @@ impl TableDelegate for PodTable {
 
     fn column(&self, index: usize, _: &App) -> Column {
         let column = match index {
-            // The name gets the space that the others leave.
-            NAME => Column::new("name", "Name")
-                .min_width(px(200.))
-                .resizable(false),
+            NAME => Column::new("name", "Name").width(px(200.)),
             NAMESPACE => Column::new("namespace", "Namespace").width(px(140.)),
             STATUS => Column::new("status", "Status").width(px(180.)),
             RESTARTS => Column::new("restarts", "Restarts")
@@ -201,15 +202,54 @@ impl TableDelegate for PodTable {
             AGE => Column::new("age", "Age").width(px(70.)).text_right(),
             _ => Column::new("node", "Node").width(px(180.)),
         };
+        // While the name fills the space, it needs a width to stop at.
+        let least = if index == NAME && self.widths.is_none() {
+            px(200.)
+        } else {
+            px(50.)
+        };
         let resized = self.widths.as_ref().and_then(|widths| widths.get(index));
         match resized {
-            Some(width) if index != NAME => column.width(*width),
-            _ => column,
+            Some(width) => column.width(*width),
+            None => column,
         }
+        .min_width(least)
     }
 
     fn fill_column(&self, index: usize, _: &App) -> bool {
-        index == NAME
+        index == NAME && self.widths.is_none()
+    }
+
+    fn fit_column(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Option<Pixels> {
+        let title = self.column(index, cx).name;
+        let mut texts: Vec<_> = self
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Pod(pod) => Some(self.text(pod, index)),
+                Row::Heading { .. } => None,
+            })
+            .collect();
+        // Measuring thousands of texts takes long. The widest one is among the
+        // longest.
+        texts.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        texts.dedup();
+        texts.truncate(200);
+
+        let rem = window.rem_size();
+        let widths = texts.into_iter().map(|text| text_width(text, window, cx));
+        let widest = widths.max().unwrap_or_default();
+        let icon = if index == STATUS {
+            STATUS_ICON + STATUS_GAP
+        } else {
+            rems(0.)
+        };
+        Some((widest + icon.to_pixels(rem)).max(text_width(title, window, cx)))
     }
 
     fn render_th(
@@ -325,6 +365,19 @@ impl TableDelegate for PodTable {
     }
 }
 
+/// How wide a text is in a cell or a heading of the table.
+fn text_width(text: SharedString, window: &Window, cx: &App) -> Pixels {
+    let mut style = window.text_style();
+    style.font_family = cx.theme().font_family.clone();
+    let run = style.to_run(text.len());
+    // The size that the table uses for its text.
+    let size = rems(0.875).to_pixels(window.rem_size());
+    window
+        .text_system()
+        .shape_line(text, size, &[run], None)
+        .width
+}
+
 /// The icons differ in shape too, because not everyone can tell the colours
 /// apart.
 fn status_cell(health: Health, status: SharedString, cx: &App) -> AnyElement {
@@ -336,8 +389,13 @@ fn status_cell(health: Health, status: SharedString, cx: &App) -> AnyElement {
     };
     div()
         .h_flex()
-        .gap_2()
-        .child(Icon::new(icon).small().text_color(color))
+        .gap(STATUS_GAP)
+        .child(
+            Icon::new(icon)
+                .size(STATUS_ICON)
+                .flex_shrink_0()
+                .text_color(color),
+        )
         .child(div().min_w_0().truncate().child(status))
         .into_any_element()
 }
