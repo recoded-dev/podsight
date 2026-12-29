@@ -196,10 +196,13 @@ fn dropping_the_watch_stops_it() {
 
     // A running watch would come back after this restart.
     server.stop();
-    let before = server.requests().len();
+    // Cancelling takes effect when the task next waits for something, so it
+    // may have just started one more request. That one finds no server.
+    std::thread::sleep(Duration::from_millis(300));
+    let before = server.requests();
     server.start_again();
     std::thread::sleep(Duration::from_millis(1500));
-    assert_eq!(server.requests().len(), before);
+    assert_eq!(server.requests(), before);
 }
 
 #[test]
