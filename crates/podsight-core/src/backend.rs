@@ -185,6 +185,38 @@ users: [{{ name: dev, user: {user} }}]
     }
 
     #[cfg(unix)]
+    fn login_error(script: &str) -> Error {
+        let user = format!(
+            r#"{{ exec: {{ apiVersion: client.authentication.k8s.io/v1, command: sh, args: ["-c", "{script}"], interactiveMode: Never }} }}"#
+        );
+        let backend = backend(Duration::from_secs(20), Duration::from_secs(20));
+        backend
+            .runtime
+            .block_on(backend.server_version(&contexts("http://127.0.0.1:1", &user), "kind-dev"))
+            .expect_err("the login fails")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_login_command_never_shows_its_output() {
+        let error = login_error("echo fake-token; echo fake-secret >&2; exit 3");
+
+        let message = error.to_string();
+        assert!(!message.contains("fake"), "{message}");
+        assert!(message.contains("\"sh\" failed"), "{message}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_login_output_is_never_shown() {
+        let error = login_error("echo fake-token: [");
+
+        let message = error.to_string();
+        assert!(!message.contains("fake"), "{message}");
+        assert!(message.starts_with("signing in failed"), "{message}");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_stuck_login_command_times_out() {
         let backend = backend(Duration::from_millis(200), Duration::from_secs(20));

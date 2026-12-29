@@ -108,6 +108,21 @@ users:
     }
 
     #[test]
+    fn a_broken_kubeconfig_never_shows_its_contents() {
+        let broken = [
+            "users:\n  - name: dev\n    user: { token: fake-token",
+            "users:\n  - name: dev\n    user: { token: [fake-token] }",
+            "users: fake-token",
+            "users:\n  - name: dev\n    user:\n      token: fake-token\n     x: [",
+        ];
+        for yaml in broken {
+            let message = Contexts::from_yaml(yaml).expect_err("invalid").to_string();
+            assert!(!message.contains("fake"), "{message}");
+            assert!(message.contains("check line"), "{message}");
+        }
+    }
+
+    #[test]
     fn empty_kubeconfig_has_no_contexts() {
         assert!(Contexts::new(Kubeconfig::default()).list().is_empty());
     }
