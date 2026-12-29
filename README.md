@@ -8,7 +8,7 @@ A native Kubernetes desktop client that explains what is going on in your cluste
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 > [!WARNING]
-> Early development. Today it connects to a cluster and shows its version. The [roadmap](docs/ROADMAP.md) shows what comes next.
+> Early development. Today it shows the pods of a cluster, with their logs, YAML and what is wrong with them. It can't change anything in a cluster yet. The [roadmap](docs/ROADMAP.md) shows what comes next.
 
 ## Goals
 
@@ -16,6 +16,27 @@ A native Kubernetes desktop client that explains what is going on in your cluste
 - **Helpful to newcomers.** It tells you why a pod is stuck, not just that it is.
 - **Native and fast.** No Electron and no web view.
 - **Hard to misuse.** You choose a cluster at startup, and it never changes your kubeconfig.
+
+## Install on macOS
+
+There is no download yet. To make one for Macs with an Apple chip:
+
+```sh
+cargo build --release --locked
+script/package-mac.sh target/release/podsight
+```
+
+This writes `target/package/podsight-macos-arm64.dmg`. Open it and drag PodSight to Applications.
+
+The app is not signed by a registered Apple developer yet, so macOS blocks it the first time on any other Mac:
+
+1. Open PodSight, and close the warning.
+2. Go to System Settings > Privacy & Security, scroll down, and click "Open Anyway" next to the message about PodSight.
+3. Confirm with your password. After that, it opens normally.
+
+A Mac that is managed by a company may not allow this.
+
+Opened from Finder, PodSight reads `~/.kube/config`. If you set `KUBECONFIG` in your shell, start it from a terminal instead: `/Applications/PodSight.app/Contents/MacOS/podsight`.
 
 ## Run it from source
 

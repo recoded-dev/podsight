@@ -58,7 +58,7 @@ Finish milestones in order. Each ends in something usable.
 
 ## M5: 0.1 release
 
-- [ ] Signed and notarized macOS app, Windows installer, Linux package, each with the icon from `assets`
+- [ ] Signed and notarized macOS app (`script/package-mac.sh` makes it, without either), Windows installer, Linux package, each with the icon from `assets`
 - [ ] Application ID `app.podsight.desktop` on every platform
 - [ ] Screenshots and install instructions in the README
 - [ ] Download page at podsight.app

@@ -13,9 +13,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: ubuntu-24.04, name: linux-x86_64, bin: podsight }
-          - { os: macos-latest, name: macos-arm64, bin: podsight }
-          - { os: windows-latest, name: windows-x86_64, bin: podsight.exe }
+          - { os: ubuntu-24.04, name: linux-x86_64, bin: podsight, type: tar.gz }
+          - { os: macos-latest, name: macos-arm64, bin: podsight, type: dmg }
+          - { os: windows-latest, name: windows-x86_64, bin: podsight.exe, type: tar.gz }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -30,7 +30,13 @@ jobs:
         run: script/install-linux-deps.sh
       - run: rustup toolchain install
       - run: cargo build --release --locked -p podsight
+      - name: Package the macOS app
+        if: runner.os == 'macOS'
+        run: |
+          script/package-mac.sh target/release/podsight
+          mv target/package/podsight-macos-arm64.dmg .
       - name: Package
+        if: runner.os != 'macOS'
         run: |
           mkdir dist
           cp "target/release/${{ matrix.bin }}" LICENSE README.md dist/
@@ -38,7 +44,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: podsight-${{ matrix.name }}
-          path: podsight-${{ matrix.name }}.tar.gz
+          path: podsight-${{ matrix.name }}.${{ matrix.type }}
 
   release:
     needs: build
@@ -53,6 +59,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum podsight-*.tar.gz > SHA256SUMS
+          sha256sum podsight-* > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --draft --generate-notes --verify-tag podsight-*.tar.gz SHA256SUMS
+            --draft --generate-notes --verify-tag podsight-* SHA256SUMS
