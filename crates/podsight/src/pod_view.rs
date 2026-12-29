@@ -6,7 +6,7 @@ use gpui_kit::{
     Window,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Icon, IconName, Sizable, StyledExt,
+        ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
         alert::Alert,
         button::{Button, ButtonVariants},
         label::Label,
@@ -275,6 +275,12 @@ impl PodView {
             .px_3()
             .pt_2()
             .pb_1()
+            .child(div().h_flex().flex_shrink_0().self_start().children([
+                // There is nothing to go back to until resources link to each
+                // other. Showing them keeps the header the same after that.
+                arrow("go-back", IconName::ArrowLeft, "Back"),
+                arrow("go-forward", IconName::ArrowRight, "Forward"),
+            ]))
             .child(
                 div()
                     .v_flex()
@@ -475,6 +481,16 @@ impl PodView {
                     .children(rows.map(|(place, event)| event_row(place, event, now, cx)))
             }))
     }
+}
+
+fn arrow(id: &'static str, icon: IconName, name: &'static str) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(icon)
+        .accessibility_label(name)
+        .tooltip(name)
+        .disabled(true)
 }
 
 fn section(title: &'static str, cx: &App) -> Div {
