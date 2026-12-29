@@ -556,7 +556,7 @@ fn container_card(container: &Container, cx: &App) -> impl IntoElement + use<> {
     let (health, status) = container.status();
     let role = match container.role {
         ContainerRole::Main => None,
-        ContainerRole::Setup => Some("Setup"),
+        ContainerRole::Init => Some("Init"),
         ContainerRole::Sidecar => Some("Sidecar"),
     };
     let restarts = match (container.restarts, &container.last_exit) {

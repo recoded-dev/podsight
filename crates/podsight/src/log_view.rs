@@ -241,7 +241,7 @@ impl LogView {
                 let name = SharedString::from(container.name.clone());
                 let title = match container.role {
                     ContainerRole::Main => name.clone(),
-                    ContainerRole::Setup => format!("{name} (setup)").into(),
+                    ContainerRole::Init => format!("{name} (init)").into(),
                     ContainerRole::Sidecar => format!("{name} (sidecar)").into(),
                 };
                 (name, title)

@@ -271,7 +271,7 @@ fn crash(container: &Container, events: &[Arc<PodEvent>]) -> Option<Explanation>
         _ => return None,
     };
     // A container that has done its work, not one that keeps being restarted.
-    if exit.code == 0 && (container.restarts == 0 || container.role == ContainerRole::Setup) {
+    if exit.code == 0 && (container.restarts == 0 || container.role == ContainerRole::Init) {
         return None;
     }
     let who = subject(container);
@@ -335,14 +335,14 @@ fn crash(container: &Container, events: &[Arc<PodEvent>]) -> Option<Explanation>
             "Read the logs from before the crash. The reason is usually in the last lines.",
         ),
     };
-    let outcome = if container.role == ContainerRole::Setup {
+    let outcome = if container.role == ContainerRole::Init {
         " The other containers wait until it succeeds."
     } else {
         ""
     };
     Some(Explanation {
         title: match container.role {
-            ContainerRole::Setup => "A setup step fails".to_owned(),
+            ContainerRole::Init => "An init container fails".to_owned(),
             _ => "The program keeps crashing".to_owned(),
         },
         cause: format!(
@@ -526,7 +526,7 @@ fn in_their_words(pod: &PodDetails, events: &[Arc<PodEvent>]) -> Explanation {
 fn subject(container: &Container) -> String {
     match container.role {
         ContainerRole::Main => format!("The container {}", container.name),
-        ContainerRole::Setup => format!("The setup container {}", container.name),
+        ContainerRole::Init => format!("The init container {}", container.name),
         ContainerRole::Sidecar => format!("The sidecar {}", container.name),
     }
 }

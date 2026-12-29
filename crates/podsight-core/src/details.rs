@@ -47,7 +47,7 @@ pub enum ContainerRole {
     /// Does the pod's work.
     Main,
     /// Has to finish before the main containers start.
-    Setup,
+    Init,
     /// Starts before the main containers and keeps running next to them.
     Sidecar,
 }
@@ -105,7 +105,7 @@ impl PodDetails {
 
 impl PodDetails {
     /// The container whose logs most likely say what is going on: the first
-    /// with a problem, else the setup container that the others wait for.
+    /// with a problem, else the init container that the others wait for.
     pub fn container_to_read(&self) -> Option<&Container> {
         let find = |is_right: fn(&Container) -> bool| {
             self.containers.iter().find(|container| is_right(container))
@@ -113,7 +113,7 @@ impl PodDetails {
         find(|container| container.status().0 == Health::NeedsAttention)
             .or_else(|| {
                 find(|container| {
-                    container.role == ContainerRole::Setup
+                    container.role == ContainerRole::Init
                         && container.state == ContainerState::Running
                 })
             })
@@ -133,7 +133,7 @@ fn containers(pod: &Pod, status: &PodStatus) -> Vec<Container> {
         let role = if container.restart_policy.as_deref() == Some("Always") {
             ContainerRole::Sidecar
         } else {
-            ContainerRole::Setup
+            ContainerRole::Init
         };
         let status = find(&status.init_container_statuses, &container.name);
         Container::new(container, role, status)
@@ -181,7 +181,7 @@ impl Container {
     pub fn status(&self) -> (Health, String) {
         match &self.state {
             ContainerState::NotStarted => (Health::Changing, "Not started yet".to_owned()),
-            ContainerState::Running if self.is_ready || self.role == ContainerRole::Setup => {
+            ContainerState::Running if self.is_ready || self.role == ContainerRole::Init => {
                 (Health::Healthy, "Running".to_owned())
             }
             ContainerState::Running => (Health::Changing, "Running, not ready".to_owned()),
@@ -235,7 +235,7 @@ const STEPS: [(&str, &str); 5] = [
         "PodReadyToStartContainers",
         "Network and storage are set up",
     ),
-    ("Initialized", "Setup containers have finished"),
+    ("Initialized", "Init containers have finished"),
     ("ContainersReady", "All containers are ready"),
     ("Ready", "Can receive traffic"),
 ];
@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("migrate", ContainerRole::Setup, "Finished".to_owned()),
+                ("migrate", ContainerRole::Init, "Finished".to_owned()),
                 (
                     "proxy",
                     ContainerRole::Sidecar,
