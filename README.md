@@ -1,3 +1,5 @@
+<img src="assets/icon.svg" alt="" width="96">
+
 # PodSight
 
 A native Kubernetes desktop client that explains what is going on in your cluster. Written in Rust with [GPUI](https://github.com/zed-industries/gpui) and [kube-rs](https://github.com/kube-rs/kube).
