@@ -1,0 +1,229 @@
+//! A small API server with fake pods, for tests. It answers the requests that
+//! PodSight makes and can be changed, stopped and restarted during a test.
+//!
+//! `podsight`'s UI tests use this file too, so it needs nothing but std.
+#![allow(dead_code, reason = "not every test file uses everything")]
+
+use std::{
+    collections::BTreeMap,
+    io::{BufRead, BufReader, Write},
+    net::{TcpListener, TcpStream},
+    sync::{Arc, Condvar, Mutex, MutexGuard},
+};
+
+pub const RUNNING: &str = r#"{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}"#;
+pub const CRASHING: &str = r#"{"phase":"Running","containerStatuses":[{"name":"app","image":"","imageID":"","ready":false,"restartCount":14,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}"#;
+
+pub struct FakeCluster {
+    pub url: String,
+    shared: Arc<Shared>,
+}
+
+#[derive(Default)]
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    /// Kubernetes calls this the resource version. Goes up with each change.
+    version: u64,
+    pods: BTreeMap<(String, String), String>,
+    changes: Vec<Change>,
+    /// Goes up when the server restarts, which ends all open watches.
+    generation: u64,
+    is_down: bool,
+    forbidden: Vec<String>,
+    requests: Vec<String>,
+}
+
+#[derive(Clone)]
+struct Change {
+    version: u64,
+    namespace: String,
+    event: String,
+}
+
+impl FakeCluster {
+    pub fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("address"));
+        let shared = Arc::<Shared>::default();
+        let server = shared.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let server = server.clone();
+                // Errors only mean that the client hung up.
+                std::thread::spawn(move || server.answer(stream).ok());
+            }
+        });
+        Self { url, shared }
+    }
+
+    pub fn put_pod(&self, namespace: &str, name: &str, status: &str) {
+        self.shared
+            .change(|state| state.put(namespace, name, status));
+    }
+
+    pub fn delete_pod(&self, namespace: &str, name: &str) {
+        self.shared.change(|state| {
+            let key = (namespace.to_owned(), name.to_owned());
+            if let Some(pod) = state.pods.remove(&key) {
+                state.record("DELETED", namespace, &pod);
+            }
+        });
+    }
+
+    /// Breaks all connections and refuses new ones.
+    pub fn stop(&self) {
+        self.shared.change(|state| {
+            state.is_down = true;
+            state.generation += 1;
+        });
+    }
+
+    pub fn start_again(&self) {
+        self.shared.change(|state| state.is_down = false);
+    }
+
+    /// Refuses requests for a path, such as `/api/v1/pods`.
+    pub fn forbid(&self, path: &str) {
+        self.shared
+            .change(|state| state.forbidden.push(path.to_owned()));
+    }
+
+    pub fn allow_all(&self) {
+        self.shared.change(|state| state.forbidden.clear());
+    }
+
+    /// The paths requested so far, without their query.
+    pub fn requests(&self) -> Vec<String> {
+        self.shared.lock().requests.clone()
+    }
+}
+
+impl State {
+    fn put(&mut self, namespace: &str, name: &str, status: &str) {
+        self.version += 1;
+        let version = self.version;
+        let pod = format!(
+            r#"{{"apiVersion":"v1","kind":"Pod","metadata":{{"name":"{name}","namespace":"{namespace}","resourceVersion":"{version}","creationTimestamp":"2026-01-01T00:00:00Z"}},"spec":{{"nodeName":"worker","containers":[]}},"status":{status}}}"#
+        );
+        let key = (namespace.to_owned(), name.to_owned());
+        let is_new = self.pods.insert(key, pod.clone()).is_none();
+        let kind = if is_new { "ADDED" } else { "MODIFIED" };
+        self.changes.push(Change {
+            version,
+            namespace: namespace.to_owned(),
+            event: format!(r#"{{"type":"{kind}","object":{pod}}}"#),
+        });
+    }
+
+    fn record(&mut self, kind: &str, namespace: &str, pod: &str) {
+        self.version += 1;
+        self.changes.push(Change {
+            version: self.version,
+            namespace: namespace.to_owned(),
+            event: format!(r#"{{"type":"{kind}","object":{pod}}}"#),
+        });
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().expect("no test thread panicked")
+    }
+
+    fn change(&self, change: impl FnOnce(&mut State)) {
+        change(&mut self.lock());
+        self.changed.notify_all();
+    }
+
+    fn answer(&self, mut stream: TcpStream) -> std::io::Result<()> {
+        let mut lines = BufReader::new(stream.try_clone()?).lines();
+        let request = lines.next().transpose()?.unwrap_or_default();
+        while lines
+            .next()
+            .transpose()?
+            .is_some_and(|line| !line.is_empty())
+        {}
+        let target = request.split(' ').nth(1).unwrap_or_default();
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+
+        let mut state = self.lock();
+        if state.is_down {
+            return Ok(());
+        }
+        state.requests.push(path.to_owned());
+        if state.forbidden.iter().any(|forbidden| forbidden == path) {
+            drop(state);
+            let body = r#"{"kind":"Status","apiVersion":"v1","status":"Failure","message":"pods is forbidden: User \"fake-user\"","reason":"Forbidden","code":403}"#;
+            return respond(&mut stream, "403 Forbidden", body);
+        }
+        let namespace = path
+            .strip_prefix("/api/v1/namespaces/")
+            .and_then(|rest| rest.strip_suffix("/pods"));
+        if path == "/version" {
+            drop(state);
+            let body = r#"{"major":"1","minor":"37","gitVersion":"v1.37.0-fake","gitCommit":"","gitTreeState":"","buildDate":"","goVersion":"","compiler":"","platform":""}"#;
+            return respond(&mut stream, "200 OK", body);
+        }
+        if path != "/api/v1/pods" && namespace.is_none() {
+            drop(state);
+            return respond(&mut stream, "404 Not Found", "{}");
+        }
+        let is_included = |name: &str| namespace.is_none_or(|namespace| namespace == name);
+        if !query.contains("watch=true") {
+            let pods: Vec<_> = state
+                .pods
+                .iter()
+                .filter(|((namespace, _), _)| is_included(namespace))
+                .map(|(_, pod)| pod.as_str())
+                .collect();
+            let body = format!(
+                r#"{{"kind":"PodList","apiVersion":"v1","metadata":{{"resourceVersion":"{}"}},"items":[{}]}}"#,
+                state.version,
+                pods.join(",")
+            );
+            drop(state);
+            return respond(&mut stream, "200 OK", &body);
+        }
+
+        let mut seen: u64 = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("resourceVersion=")?.parse().ok())
+            .unwrap_or_default();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n"
+        )?;
+        let generation = state.generation;
+        while state.generation == generation {
+            let news: Vec<_> = state
+                .changes
+                .iter()
+                .filter(|change| change.version > seen && is_included(&change.namespace))
+                .map(|change| change.event.clone())
+                .collect();
+            seen = state.version;
+            drop(state);
+            for event in news {
+                writeln!(stream, "{event}")?;
+            }
+            state = self.lock();
+            if state.version == seen && state.generation == generation {
+                state = self.changed.wait(state).expect("no test thread panicked");
+            }
+        }
+        Ok(())
+    }
+}
+
+fn respond(stream: &mut TcpStream, status: &str, body: &str) -> std::io::Result<()> {
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}

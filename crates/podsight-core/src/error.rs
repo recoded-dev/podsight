@@ -44,6 +44,12 @@ pub enum Error {
         .0.as_secs()
     )]
     ServerTimeout(Duration),
+    #[error("the cluster did not accept your login. Sign in again, then reconnect.")]
+    Unauthorized,
+    #[error("you are not allowed to {0}")]
+    Forbidden(String),
+    #[error("the cluster stopped sending updates")]
+    WatchFailed,
     #[error("could not start the background runtime: {0}")]
     Runtime(#[from] std::io::Error),
     #[error("a background task stopped unexpectedly")]
@@ -76,11 +82,30 @@ impl From<kube::Error> for Error {
             }
             cause = current.source();
         }
-        Self::Kube(error)
+        match &error {
+            kube::Error::Api(status) if status.code == 401 => Self::Unauthorized,
+            _ => Self::Kube(error),
+        }
     }
 }
 
 impl Error {
+    /// Whether trying again could run the user's login command again, which
+    /// may open a browser each time.
+    pub(crate) fn is_login(&self) -> bool {
+        matches!(
+            self,
+            Self::LoginCommandFailed { .. }
+                | Self::LoginCommandMissing(_)
+                | Self::SignInFailed
+                | Self::SignInTimeout(_)
+        )
+    }
+
+    pub(crate) fn is_status(&self, code: u16) -> bool {
+        matches!(self, Self::Kube(kube::Error::Api(status)) if status.code == code)
+    }
+
     fn from_login(error: &AuthError) -> Self {
         match error {
             AuthError::AuthExecRun { cmd, out } => Self::LoginCommandFailed {

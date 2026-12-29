@@ -1,4 +1,5 @@
 use std::{
+    fmt,
     future::Future,
     ops::Deref,
     pin::Pin,
@@ -13,7 +14,9 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{Contexts, Error, Result, shell_path::ShellPath};
+use kube::Client;
+
+use crate::{Contexts, Error, PodWatch, Result, shell_path::ShellPath, watch};
 
 /// How long each step of a connection may take.
 #[derive(Clone, Copy)]
@@ -93,9 +96,9 @@ impl Backend {
         self
     }
 
-    /// Connects to a context and returns the API server's version. Gives up
-    /// when signing in or waiting for the server takes too long.
-    pub fn server_version(&self, contexts: &Contexts, context: &str) -> BackendTask<String> {
+    /// Signs in to a context and checks that its API server answers. Gives up
+    /// when either takes too long.
+    pub fn connect(&self, contexts: &Contexts, context: &str) -> BackendTask<Cluster> {
         let contexts = contexts.clone();
         let context = context.to_owned();
         let Limits { sign_in, server } = self.limits;
@@ -107,8 +110,26 @@ impl Backend {
             let version = timeout(server, client.apiserver_version())
                 .await
                 .map_err(|_| Error::ServerTimeout(server))??;
-            Ok(version.git_version)
+            Ok(Cluster {
+                client,
+                version: version.git_version,
+                namespace: contexts.namespace(&context),
+                has_login_command: contexts.has_login_command(&context),
+                context,
+            })
         })
+    }
+
+    /// Follows the pods in one namespace, or in all of them. Dropping the
+    /// [`PodWatch`] stops it.
+    pub fn watch_pods(&self, cluster: &Cluster, namespace: Option<&str>) -> PodWatch {
+        // A request can also renew an expired login, which may need the user.
+        let limit = if cluster.has_login_command {
+            self.limits.sign_in
+        } else {
+            self.limits.server
+        };
+        watch::pods(&self.runtime, cluster.client.clone(), namespace, limit)
     }
 
     fn spawn<T, F>(&self, future: F) -> BackendTask<T>
@@ -117,6 +138,43 @@ impl Backend {
         F: Future<Output = Result<T>> + Send + 'static,
     {
         BackendTask(self.runtime.spawn(future))
+    }
+}
+
+/// A connection to one cluster, signed in once and shared by all requests.
+#[derive(Clone)]
+pub struct Cluster {
+    client: Client,
+    context: String,
+    version: String,
+    namespace: Option<String>,
+    has_login_command: bool,
+}
+
+/// Leaves out the client, which holds credentials.
+impl fmt::Debug for Cluster {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Cluster")
+            .field("context", &self.context)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Cluster {
+    /// The name of the kubeconfig context.
+    pub fn context(&self) -> &str {
+        &self.context
+    }
+
+    /// The Kubernetes version, such as `v1.37.0`.
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// The namespace that the user's kubeconfig sets for this context.
+    pub fn namespace(&self) -> Option<&str> {
+        self.namespace.as_deref()
     }
 }
 
@@ -190,8 +248,7 @@ users: [{{ name: dev, user: {user} }}]
         let address = listener.local_addr().expect("address");
         let backend = backend(Duration::from_secs(20), Duration::from_millis(200));
 
-        let task =
-            backend.server_version(&contexts(&format!("http://{address}"), "{}"), "kind-dev");
+        let task = backend.connect(&contexts(&format!("http://{address}"), "{}"), "kind-dev");
         let result = backend
             .runtime
             .block_on(async { tokio::time::timeout(Duration::from_secs(10), task).await });
@@ -210,7 +267,7 @@ users: [{{ name: dev, user: {user} }}]
         let backend = backend(Duration::from_secs(20), Duration::from_secs(20));
         backend
             .runtime
-            .block_on(backend.server_version(&contexts("http://127.0.0.1:1", &user), "kind-dev"))
+            .block_on(backend.connect(&contexts("http://127.0.0.1:1", &user), "kind-dev"))
             .expect_err("the login fails")
     }
 
@@ -252,7 +309,7 @@ users: [{{ name: dev, user: {user} }}]
         // error, but in one about the connection.
         let result = backend
             .runtime
-            .block_on(backend.server_version(&contexts("http://127.0.0.1:1", &user), "kind-dev"));
+            .block_on(backend.connect(&contexts("http://127.0.0.1:1", &user), "kind-dev"));
         std::fs::remove_dir_all(&folder).expect("clean up");
         result.expect_err("nothing listens")
     }
@@ -286,7 +343,7 @@ users: [{{ name: dev, user: {user} }}]
 
         let result = backend
             .runtime
-            .block_on(backend.server_version(&stuck_login(), "kind-dev"));
+            .block_on(backend.connect(&stuck_login(), "kind-dev"));
 
         assert!(matches!(result, Err(Error::SignInTimeout(_))));
     }
@@ -298,7 +355,7 @@ users: [{{ name: dev, user: {user} }}]
         let contexts = stuck_login();
         // More than the runtime has workers.
         let _stuck: Vec<_> = (0..4)
-            .map(|_| backend.server_version(&contexts, "kind-dev"))
+            .map(|_| backend.connect(&contexts, "kind-dev"))
             .collect();
         std::thread::sleep(Duration::from_millis(300));
 
@@ -314,7 +371,7 @@ users: [{{ name: dev, user: {user} }}]
     #[test]
     fn closing_does_not_wait_for_a_stuck_login_command() {
         let backend = backend(Duration::from_secs(20), Duration::from_secs(20));
-        let task = backend.server_version(&stuck_login(), "kind-dev");
+        let task = backend.connect(&stuck_login(), "kind-dev");
         std::thread::sleep(Duration::from_millis(300));
 
         let closing = Instant::now();

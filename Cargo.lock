@@ -5871,6 +5871,7 @@ dependencies = [
 name = "podsight-core"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "k8s-openapi",
  "kube",
  "thiserror 2.0.27",

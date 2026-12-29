@@ -25,16 +25,20 @@ Backend ── Tokio runtime ─┴─ kube-rs ──► API server
 - Dropping a `BackendTask` cancels the work. So when a user picks another cluster, the previous attempt stops.
 - Entities are only updated on the UI thread, inside `this.update`.
 
-## Live data (planned for M1)
+## Live data
 
-A watch produces many updates, not one result. The intended design:
+A watch produces many updates, not one result. `Backend::watch_pods` returns a `PodWatch`, which a view reads in a loop inside `cx.spawn`:
 
-1. `Backend` runs a kube-rs `watcher` that feeds a `reflector` store.
-2. It tells the UI that something changed through a Tokio `watch` channel, whose receiver works on any executor.
-3. The view reads a snapshot of plain PodSight row types, not `k8s-openapi` objects.
-4. Bursts are coalesced, so a busy cluster causes at most about ten redraws a second.
+1. A Tokio task lists all pods with a kube-rs `watcher` and then follows the changes.
+2. It turns each pod into a `PodRow` right away and forgets the rest. Whole pods can contain passwords in environment variables, and are much larger. That is why there is no kube-rs `reflector`, which stores whole objects.
+3. It sends a new `PodList` through a Tokio `watch` channel, whose receiver works on any executor. At most ten a second, and none when nothing visible changed.
+4. Each list says whether it is `Live`, `Reconnecting` or `Stopped`. While reconnecting, the last known pods stay in it.
 
-Dropping the subscription stops the watch. `kube-rs` reconnects after errors; the UI shows that data is stale while it does.
+Dropping the `PodWatch` stops the work.
+
+After any error the task starts over with a complete list. kube-rs could often continue by itself, but doesn't tell us when it has, so the UI couldn't say that its pods are right again. Attempts are at most 10 seconds apart. Two kinds of errors stop the watch until the user acts: failed logins, because trying again could open a browser each time, and missing permissions. A cluster that restarts can refuse everyone for a moment, so a refusal after a working connection is retried a few times first.
+
+A connection can also die silently, for example when the computer sleeps. PodSight starts a new watch request every 30 seconds, so it notices this in about a minute. The kube-rs default would take about five.
 
 ## Errors
 

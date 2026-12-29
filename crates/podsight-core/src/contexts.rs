@@ -58,6 +58,33 @@ impl Contexts {
             .collect()
     }
 
+    /// The namespace the user set for a context.
+    pub(crate) fn namespace(&self, context: &str) -> Option<String> {
+        let mut contexts = self.kubeconfig.contexts.iter();
+        let named = contexts.find(|named| named.name == context)?;
+        named.context.as_ref()?.namespace.clone()
+    }
+
+    /// Whether signing in to a context runs a login command.
+    pub(crate) fn has_login_command(&self, context: &str) -> bool {
+        let user = self
+            .kubeconfig
+            .contexts
+            .iter()
+            .find(|named| named.name == context)
+            .and_then(|named| named.context.as_ref()?.user.as_ref());
+        self.kubeconfig
+            .auth_infos
+            .iter()
+            .filter(|named| Some(&named.name) == user)
+            .any(|named| {
+                named
+                    .auth_info
+                    .as_ref()
+                    .is_some_and(|auth| auth.exec.is_some())
+            })
+    }
+
     /// Creates a client for one context without changing the current context.
     ///
     /// kube-rs runs the kubeconfig's login command here and blocks its thread

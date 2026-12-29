@@ -48,14 +48,16 @@ impl ClusterPicker {
         let Ok(contexts) = &self.contexts else {
             return;
         };
-        let request = self.backend.server_version(contexts, &name);
+        let request = self.backend.connect(contexts, &name);
         self.selected = Some(name);
         self.connection = Connection::Connecting;
         self._connecting = Some(cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
                 this.connection = match result {
-                    Ok(version) => Connection::Connected { version },
+                    Ok(cluster) => Connection::Connected {
+                        version: cluster.version().to_owned(),
+                    },
                     Err(error) => Connection::Failed {
                         message: error.to_string(),
                     },
