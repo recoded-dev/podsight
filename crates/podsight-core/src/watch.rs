@@ -1,9 +1,12 @@
-use std::{collections::BTreeMap, pin::pin, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, fmt::Debug, pin::pin, sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
-use k8s_openapi::api::core::v1::Pod;
+use k8s_openapi::{
+    api::core::v1::{Namespace, Pod},
+    serde::de::DeserializeOwned,
+};
 use kube::{
-    Api, Client,
+    Api, Client, Resource, ResourceExt,
     runtime::watcher::{self, Event, watcher},
 };
 use tokio::{
@@ -28,12 +31,14 @@ const RETRY_SECONDS: [u64; 4] = [1, 2, 5, 10];
 /// after this many attempts in a row.
 const REFUSALS: usize = 5;
 
-/// The pods of a cluster at one moment, sorted by namespace and name.
-#[derive(Clone, Debug, Default)]
-pub struct PodList {
-    pub pods: Vec<Arc<PodRow>>,
+/// The resources of one kind at one moment, sorted by namespace and name.
+#[derive(Clone, Debug)]
+pub struct WatchedList<T> {
+    pub items: Vec<Arc<T>>,
     pub state: WatchState,
 }
+
+pub type PodList = WatchedList<PodRow>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum WatchState {
@@ -41,7 +46,7 @@ pub enum WatchState {
     #[default]
     Loading,
     Live,
-    /// The connection is gone, so the pods may be out of date. PodSight keeps
+    /// The connection is gone, so the list may be out of date. PodSight keeps
     /// trying to get it back.
     Reconnecting {
         message: String,
@@ -52,72 +57,120 @@ pub enum WatchState {
     },
 }
 
-/// Follows a cluster's pods until it is dropped.
-#[must_use = "dropping a PodWatch stops it"]
-pub struct PodWatch {
-    lists: Receiver<PodList>,
+/// Follows a cluster's resources of one kind until it is dropped.
+#[must_use = "dropping a Watch stops it"]
+pub struct Watch<T> {
+    lists: Receiver<WatchedList<T>>,
     task: JoinHandle<()>,
 }
 
-impl PodWatch {
+pub type PodWatch = Watch<PodRow>;
+
+impl<T> Watch<T> {
     /// Waits for the next change. Skips to the newest list if several were
     /// ready. Returns `None` once the watch has stopped.
     ///
     /// Works on any executor, like [`BackendTask`](crate::BackendTask).
-    pub async fn next(&mut self) -> Option<PodList> {
+    pub async fn next(&mut self) -> Option<WatchedList<T>> {
         self.lists.changed().await.ok()?;
-        Some(self.lists.borrow_and_update().clone())
+        let list = self.lists.borrow_and_update();
+        Some(WatchedList {
+            items: list.items.clone(),
+            state: list.state.clone(),
+        })
     }
 }
 
-impl Drop for PodWatch {
+impl<T> Drop for Watch<T> {
     fn drop(&mut self) {
         self.task.abort();
     }
 }
 
-/// `limit` is how long the cluster may take to answer while listing pods.
+/// `limit` is how long the cluster may take to answer while listing.
 pub(crate) fn pods(
     runtime: &Runtime,
     client: Client,
     namespace: Option<&str>,
     limit: Duration,
 ) -> PodWatch {
-    let (sender, lists) = channel(PodList::default());
-    let (api, place) = match namespace {
-        Some(name) => (Api::namespaced(client, name), format!("namespace {name}")),
-        None => (Api::all(client), "all namespaces".to_owned()),
+    let (api, action) = match namespace {
+        Some(name) => (
+            Api::namespaced(client, name),
+            format!("list pods in namespace {name}"),
+        ),
+        None => (
+            Api::all(client),
+            "list pods in all namespaces. Choose one namespace instead".to_owned(),
+        ),
     };
+    start(runtime, api, action, limit, |pod: &Pod| PodRow::new(pod))
+}
+
+pub(crate) fn namespaces(runtime: &Runtime, client: Client, limit: Duration) -> Watch<String> {
+    let action = "list namespaces".to_owned();
+    start(
+        runtime,
+        Api::all(client),
+        action,
+        limit,
+        |namespace: &Namespace| namespace.name_any(),
+    )
+}
+
+/// `convert` picks what the UI needs. The rest of each resource is dropped.
+fn start<K, T>(
+    runtime: &Runtime,
+    api: Api<K>,
+    action: String,
+    limit: Duration,
+    convert: fn(&K) -> T,
+) -> Watch<T>
+where
+    K: Resource + Clone + Debug + DeserializeOwned + Send + Sync + 'static,
+    T: PartialEq + Send + Sync + 'static,
+{
+    let (sender, lists) = channel(WatchedList {
+        items: Vec::new(),
+        state: WatchState::Loading,
+    });
     let follower = Follower {
         api,
-        place,
+        action,
         limit,
-        pods: BTreeMap::new(),
+        convert,
+        items: BTreeMap::new(),
         sender,
         sent: Instant::now(),
         live_since: None,
     };
-    PodWatch {
+    Watch {
         lists,
         task: runtime.spawn(follower.run()),
     }
 }
 
-type Pods = BTreeMap<(String, String), Arc<PodRow>>;
+/// Sorted by namespace, then name.
+type Items<T> = BTreeMap<(String, String), Arc<T>>;
 
-struct Follower {
-    api: Api<Pod>,
-    /// Where the pods are, for messages.
-    place: String,
+struct Follower<K, T> {
+    api: Api<K>,
+    /// What needs permission, for messages.
+    action: String,
     limit: Duration,
-    pods: Pods,
-    sender: Sender<PodList>,
+    convert: fn(&K) -> T,
+    items: Items<T>,
+    sender: Sender<WatchedList<T>>,
     sent: Instant,
     /// When the current connection delivered its first complete list.
     live_since: Option<Instant>,
 }
 
-impl Follower {
+impl<K, T> Follower<K, T>
+where
+    K: Resource + Clone + Debug + DeserializeOwned + Send + 'static,
+    T: PartialEq,
+{
     async fn run(mut self) {
         let mut was_live = false;
         let mut failures = 0;
@@ -126,7 +179,7 @@ impl Follower {
             let error = self.follow().await;
             was_live |= self.live_since.is_some();
             // A connection that keeps failing right away should not start over
-            // with short delays, because each attempt lists all pods.
+            // with short delays, because each attempt lists everything.
             if self
                 .live_since
                 .is_some_and(|since| since.elapsed().as_secs() > 30)
@@ -141,11 +194,11 @@ impl Follower {
             // we were, we list again, but nothing is wrong.
             let is_routine = error.is_status(410);
             let error = if error.is_status(403) {
-                Error::Forbidden(format!("list pods in {}", self.place))
+                Error::Forbidden(self.action.clone())
             } else {
                 error
             };
-            tracing::warn!(%error, failures, is_final, "the pod watch broke");
+            tracing::warn!(%error, failures, is_final, action = self.action, "a watch broke");
             let message = error.to_string();
             if is_final {
                 self.send(WatchState::Stopped { message });
@@ -159,15 +212,15 @@ impl Follower {
         }
     }
 
-    /// Lists all pods and then follows changes until something goes wrong.
+    /// Lists everything and then follows changes until something goes wrong.
     ///
     /// kube-rs can continue after most errors by itself, but doesn't say when
     /// it has. Starting over instead gives a complete list, which proves that
-    /// the pods on screen are right again.
+    /// what is on screen is right again.
     async fn follow(&mut self) -> Error {
         let config = watcher::Config::default().timeout(WATCH_SECONDS);
         let mut events = pin!(watcher(self.api.clone(), config));
-        let mut listing = Some(Pods::new());
+        let mut listing = Some(Items::new());
         let mut changed = false;
         loop {
             let deadline = if listing.is_some() {
@@ -191,24 +244,24 @@ impl Follower {
                 None => events.next().await,
             };
             match event {
-                Some(Ok(Event::Init)) => listing = Some(Pods::new()),
-                Some(Ok(Event::InitApply(pod))) => {
-                    let (key, row) = entry(&pod);
+                Some(Ok(Event::Init)) => listing = Some(Items::new()),
+                Some(Ok(Event::InitApply(item))) => {
+                    let (key, row) = self.entry(&item);
                     listing.get_or_insert_default().insert(key, row);
                 }
                 Some(Ok(Event::InitDone)) => {
-                    self.pods = listing.take().unwrap_or_default();
+                    self.items = listing.take().unwrap_or_default();
                     self.live_since = Some(Instant::now());
                     self.send(WatchState::Live);
                 }
-                Some(Ok(Event::Apply(pod))) => {
-                    let (key, row) = entry(&pod);
+                Some(Ok(Event::Apply(item))) => {
+                    let (key, row) = self.entry(&item);
                     // Most updates change nothing that the list shows.
-                    changed |= self.pods.get(&key) != Some(&row);
-                    self.pods.insert(key, row);
+                    changed |= self.items.get(&key) != Some(&row);
+                    self.items.insert(key, row);
                 }
-                Some(Ok(Event::Delete(pod))) => {
-                    changed |= self.pods.remove(&entry(&pod).0).is_some();
+                Some(Ok(Event::Delete(item))) => {
+                    changed |= self.items.remove(&self.entry(&item).0).is_some();
                 }
                 Some(Err(error)) => return error.into(),
                 None => return Error::WatchFailed,
@@ -216,18 +269,18 @@ impl Follower {
         }
     }
 
+    fn entry(&self, item: &K) -> ((String, String), Arc<T>) {
+        let key = (item.namespace().unwrap_or_default(), item.name_any());
+        (key, Arc::new((self.convert)(item)))
+    }
+
     fn send(&mut self, state: WatchState) {
         self.sent = Instant::now();
-        self.sender.send_replace(PodList {
-            pods: self.pods.values().cloned().collect(),
+        self.sender.send_replace(WatchedList {
+            items: self.items.values().cloned().collect(),
             state,
         });
     }
-}
-
-fn entry(pod: &Pod) -> ((String, String), Arc<PodRow>) {
-    let row = PodRow::new(pod);
-    ((row.namespace.clone(), row.name.clone()), Arc::new(row))
 }
 
 impl From<watcher::Error> for Error {

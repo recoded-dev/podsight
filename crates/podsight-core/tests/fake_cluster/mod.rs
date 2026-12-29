@@ -34,6 +34,7 @@ struct State {
     /// Kubernetes calls this the resource version. Goes up with each change.
     version: u64,
     pods: BTreeMap<(String, String), String>,
+    namespaces: BTreeMap<String, String>,
     changes: Vec<Change>,
     /// Goes up when the server restarts, which ends all open watches.
     generation: u64,
@@ -42,8 +43,15 @@ struct State {
     requests: Vec<String>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Pod,
+    Namespace,
+}
+
 #[derive(Clone)]
 struct Change {
+    kind: Kind,
     version: u64,
     namespace: String,
     event: String,
@@ -65,6 +73,7 @@ impl FakeCluster {
         Self { url, shared }
     }
 
+    /// Also creates the namespace if it is new.
     pub fn put_pod(&self, namespace: &str, name: &str, status: &str) {
         self.shared
             .change(|state| state.put(namespace, name, status));
@@ -74,7 +83,7 @@ impl FakeCluster {
         self.shared.change(|state| {
             let key = (namespace.to_owned(), name.to_owned());
             if let Some(pod) = state.pods.remove(&key) {
-                state.record("DELETED", namespace, &pod);
+                state.record(Kind::Pod, "DELETED", namespace, &pod);
             }
         });
     }
@@ -121,8 +130,15 @@ impl FakeCluster {
 
 impl State {
     fn put(&mut self, namespace: &str, name: &str, status: &str) {
-        self.version += 1;
-        let version = self.version;
+        if !self.namespaces.contains_key(namespace) {
+            let version = self.version + 1;
+            let object = format!(
+                r#"{{"apiVersion":"v1","kind":"Namespace","metadata":{{"name":"{namespace}","resourceVersion":"{version}"}}}}"#
+            );
+            self.record(Kind::Namespace, "ADDED", namespace, &object);
+            self.namespaces.insert(namespace.to_owned(), object);
+        }
+        let version = self.version + 1;
         let node = if status == PENDING {
             ""
         } else {
@@ -133,20 +149,17 @@ impl State {
         );
         let key = (namespace.to_owned(), name.to_owned());
         let is_new = self.pods.insert(key, pod.clone()).is_none();
-        let kind = if is_new { "ADDED" } else { "MODIFIED" };
-        self.changes.push(Change {
-            version,
-            namespace: namespace.to_owned(),
-            event: format!(r#"{{"type":"{kind}","object":{pod}}}"#),
-        });
+        let event = if is_new { "ADDED" } else { "MODIFIED" };
+        self.record(Kind::Pod, event, namespace, &pod);
     }
 
-    fn record(&mut self, kind: &str, namespace: &str, pod: &str) {
+    fn record(&mut self, kind: Kind, event: &str, namespace: &str, object: &str) {
         self.version += 1;
         self.changes.push(Change {
+            kind,
             version: self.version,
             namespace: namespace.to_owned(),
-            event: format!(r#"{{"type":"{kind}","object":{pod}}}"#),
+            event: format!(r#"{{"type":"{event}","object":{object}}}"#),
         });
     }
 }
@@ -191,22 +204,28 @@ impl Shared {
             let body = r#"{"major":"1","minor":"37","gitVersion":"v1.37.0-fake","gitCommit":"","gitTreeState":"","buildDate":"","goVersion":"","compiler":"","platform":""}"#;
             return respond(&mut stream, "200 OK", body);
         }
-        if path != "/api/v1/pods" && namespace.is_none() {
-            drop(state);
-            return respond(&mut stream, "404 Not Found", "{}");
-        }
+        let kind = match path {
+            "/api/v1/namespaces" => Kind::Namespace,
+            "/api/v1/pods" => Kind::Pod,
+            _ if namespace.is_some() => Kind::Pod,
+            _ => {
+                drop(state);
+                return respond(&mut stream, "404 Not Found", "{}");
+            }
+        };
         let is_included = |name: &str| namespace.is_none_or(|namespace| namespace == name);
         if !query.contains("watch=true") {
-            let pods: Vec<_> = state
-                .pods
-                .iter()
-                .filter(|((namespace, _), _)| is_included(namespace))
-                .map(|(_, pod)| pod.as_str())
-                .collect();
+            let (name, items): (_, Vec<_>) = match kind {
+                Kind::Namespace => ("Namespace", state.namespaces.values().cloned().collect()),
+                Kind::Pod => {
+                    let pods = state.pods.iter().filter(|((name, _), _)| is_included(name));
+                    ("Pod", pods.map(|(_, pod)| pod.clone()).collect())
+                }
+            };
             let body = format!(
-                r#"{{"kind":"PodList","apiVersion":"v1","metadata":{{"resourceVersion":"{}"}},"items":[{}]}}"#,
+                r#"{{"kind":"{name}List","apiVersion":"v1","metadata":{{"resourceVersion":"{}"}},"items":[{}]}}"#,
                 state.version,
-                pods.join(",")
+                items.join(",")
             );
             drop(state);
             return respond(&mut stream, "200 OK", &body);
@@ -225,7 +244,8 @@ impl Shared {
             let news: Vec<_> = state
                 .changes
                 .iter()
-                .filter(|change| change.version > seen && is_included(&change.namespace))
+                .filter(|change| change.kind == kind && change.version > seen)
+                .filter(|change| is_included(&change.namespace))
                 .map(|change| change.event.clone())
                 .collect();
             seen = state.version;

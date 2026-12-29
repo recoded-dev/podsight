@@ -86,7 +86,7 @@ async fn missing_permission_is_explained(cx: &mut TestAppContext) {
     wait_for_label(cx, window, "status", "Not updating");
     assert_eq!(
         label(cx, window, "problem"),
-        "The pods could not be loaded. Reason: you are not allowed to list pods in all namespaces"
+        "The pods could not be loaded. Reason: you are not allowed to list pods in all namespaces. Choose one namespace instead"
     );
 
     server.allow_all();
@@ -201,4 +201,65 @@ async fn thousands_of_pods_draw_only_the_visible_ones(cx: &mut TestAppContext) {
         (0..=5000).filter(is_drawn).count()
     });
     assert!((1..200).contains(&drawn), "{drawn} rows are drawn");
+}
+
+/// Opens the switcher, types into its search field and picks the first match.
+fn pick_namespace(cx: &mut TestAppContext, window: AnyWindowHandle, name: &str) {
+    click(cx, window, "namespace");
+    cx.run_until_parked();
+    with_window(cx, window, |window, cx| window.input(name, cx));
+    cx.run_until_parked();
+    press(cx, window, &["enter"]);
+}
+
+#[gpui_kit::test]
+async fn the_namespace_can_be_switched(cx: &mut TestAppContext) {
+    let server = FakeCluster::start();
+    server.put_pod("shop", "web", RUNNING);
+    server.put_pod("blog", "api", RUNNING);
+    let window = open_cluster(cx, &server).await;
+    assert_eq!(rows(cx, window), ["Healthy, 2", "api", "web"]);
+
+    pick_namespace(cx, window, "shop");
+    wait_for_label(cx, window, "pod-count", "1");
+    assert_eq!(rows(cx, window), ["Healthy, 1", "web"]);
+    // The keyboard is back on the pods.
+    press(cx, window, &["down"]);
+    assert_eq!(selected(cx, window).as_deref(), Some("web"));
+
+    pick_namespace(cx, window, "all name");
+    wait_for_label(cx, window, "pod-count", "2");
+}
+
+#[gpui_kit::test]
+async fn a_namespace_can_be_typed_when_listing_is_forbidden(cx: &mut TestAppContext) {
+    let server = FakeCluster::start();
+    server.put_pod("shop", "web", RUNNING);
+    server.put_pod("blog", "api", RUNNING);
+    server.forbid("/api/v1/namespaces");
+    server.forbid("/api/v1/pods");
+    let window = open(cx, contexts(&server.url)).await;
+    click(cx, window, "context-kind-dev");
+    wait_for_label(cx, window, "status", "Not updating");
+
+    pick_namespace(cx, window, "shop");
+    wait_for_label(cx, window, "status", "Live");
+    assert_eq!(rows(cx, window), ["Healthy, 1", "web"]);
+    assert_eq!(label(cx, window, "problem"), "");
+}
+
+#[gpui_kit::test]
+async fn reconnecting_keeps_the_namespace(cx: &mut TestAppContext) {
+    let server = FakeCluster::start();
+    server.put_pod("shop", "web", RUNNING);
+    server.put_pod("blog", "api", RUNNING);
+    server.forbid("/api/v1/namespaces/shop/pods");
+    let window = open_cluster(cx, &server).await;
+    pick_namespace(cx, window, "shop");
+    wait_for_label(cx, window, "status", "Not updating");
+
+    server.allow_all();
+    click(cx, window, "reconnect");
+    wait_for_label(cx, window, "status", "Live");
+    assert_eq!(rows(cx, window), ["Healthy, 1", "web"]);
 }

@@ -15,7 +15,7 @@ Finish milestones in order. Each ends in something usable.
 - [x] Pod list in a virtualized table: name, namespace, status, restarts, age, node
 - [x] Live updates through a watcher
 - [x] Group pods by health, namespace or node, and filter them by name
-- [ ] Namespace switcher that also works when listing namespaces is forbidden
+- [x] Namespace switcher that also works when listing namespaces is forbidden
 - [x] Context and namespace always visible
 
 **Done when:** a pod created in kind appears without a refresh, restarting the cluster recovers by itself, and a list of 5,000 pods scrolls smoothly.

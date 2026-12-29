@@ -27,14 +27,14 @@ Backend ── Tokio runtime ─┴─ kube-rs ──► API server
 
 ## Live data
 
-A watch produces many updates, not one result. `Backend::watch_pods` returns a `PodWatch`, which a view reads in a loop inside `cx.spawn`:
+A watch produces many updates, not one result. `Backend::watch_pods` and `watch_namespaces` return a `Watch`, which a view reads in a loop inside `cx.spawn`:
 
-1. A Tokio task lists all pods with a kube-rs `watcher` and then follows the changes.
-2. It turns each pod into a `PodRow` right away and forgets the rest. Whole pods can contain passwords in environment variables, and are much larger. That is why there is no kube-rs `reflector`, which stores whole objects.
-3. It sends a new `PodList` through a Tokio `watch` channel, whose receiver works on any executor. At most ten a second, and none when nothing visible changed.
-4. Each list says whether it is `Live`, `Reconnecting` or `Stopped`. While reconnecting, the last known pods stay in it.
+1. A Tokio task lists everything with a kube-rs `watcher` and then follows the changes.
+2. It turns each resource into what the UI shows, such as a `PodRow`, and forgets the rest. Whole pods can contain passwords in environment variables, and are much larger. That is why there is no kube-rs `reflector`, which stores whole objects.
+3. It sends a new `WatchedList` through a Tokio `watch` channel, whose receiver works on any executor. At most ten a second, and none when nothing visible changed.
+4. Each list says whether it is `Live`, `Reconnecting` or `Stopped`. While reconnecting, the last known items stay in it.
 
-Dropping the `PodWatch` stops the work.
+Dropping the `Watch` stops the work.
 
 After any error the task starts over with a complete list. kube-rs could often continue by itself, but doesn't tell us when it has, so the UI couldn't say that its pods are right again. Attempts are at most 10 seconds apart. Two kinds of errors stop the watch until the user acts: failed logins, because trying again could open a browser each time, and missing permissions. A cluster that restarts can refuse everyone for a moment, so a refusal after a working connection is retried a few times first.
 

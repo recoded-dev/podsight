@@ -126,8 +126,35 @@ impl Contexts {
     }
 }
 
+/// Whether Kubernetes would allow a namespace with this name.
+pub fn is_namespace_name(name: &str) -> bool {
+    let is_allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    (1..=63).contains(&name.len())
+        && name.chars().all(is_allowed)
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn namespace_names_follow_the_rules_of_kubernetes() {
+        for name in ["shop", "kube-system", "team-1", "1"] {
+            assert!(super::is_namespace_name(name), "{name}");
+        }
+        for name in [
+            "",
+            "-shop",
+            "shop-",
+            "Shop",
+            "../pods",
+            "a b",
+            &"a".repeat(64),
+        ] {
+            assert!(!super::is_namespace_name(name), "{name}");
+        }
+    }
+
     use super::*;
 
     const KUBECONFIG: &str = r#"

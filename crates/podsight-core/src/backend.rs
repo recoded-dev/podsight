@@ -16,7 +16,7 @@ use tokio::{
 
 use kube::Client;
 
-use crate::{Contexts, Error, PodWatch, Result, shell_path::ShellPath, watch};
+use crate::{Contexts, Error, PodWatch, Result, Watch, shell_path::ShellPath, watch};
 
 /// How long each step of a connection may take.
 #[derive(Clone, Copy)]
@@ -123,13 +123,24 @@ impl Backend {
     /// Follows the pods in one namespace, or in all of them. Dropping the
     /// [`PodWatch`] stops it.
     pub fn watch_pods(&self, cluster: &Cluster, namespace: Option<&str>) -> PodWatch {
+        let client = cluster.client.clone();
+        watch::pods(&self.runtime, client, namespace, self.list_limit(cluster))
+    }
+
+    /// Follows the names of all namespaces. Many users are not allowed to list
+    /// them, which ends the watch.
+    pub fn watch_namespaces(&self, cluster: &Cluster) -> Watch<String> {
+        let client = cluster.client.clone();
+        watch::namespaces(&self.runtime, client, self.list_limit(cluster))
+    }
+
+    fn list_limit(&self, cluster: &Cluster) -> Duration {
         // A request can also renew an expired login, which may need the user.
-        let limit = if cluster.has_login_command {
+        if cluster.has_login_command {
             self.limits.sign_in
         } else {
             self.limits.server
-        };
-        watch::pods(&self.runtime, cluster.client.clone(), namespace, limit)
+        }
     }
 
     fn spawn<T, F>(&self, future: F) -> BackendTask<T>

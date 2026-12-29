@@ -2,7 +2,10 @@
 
 mod fake_cluster;
 
-use std::time::{Duration, Instant, SystemTime};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
+};
 
 use fake_cluster::{CRASHING, FakeCluster, RUNNING};
 use podsight_core::{Backend, Cluster, Contexts, PodList, PodWatch, WatchState};
@@ -58,7 +61,7 @@ fn wait_until(watch: &mut PodWatch, is_done: impl Fn(&PodList) -> bool) -> PodLi
 }
 
 fn names(list: &PodList) -> Vec<&str> {
-    list.pods.iter().map(|pod| pod.name.as_str()).collect()
+    list.items.iter().map(|pod| pod.name.as_str()).collect()
 }
 
 #[test]
@@ -71,16 +74,22 @@ fn follows_pods_that_appear_change_and_disappear() {
 
     let mut watch = backend.watch_pods(&cluster, None);
     let list = wait_until(&mut watch, |list| list.state == WatchState::Live);
-    let namespaces: Vec<_> = list.pods.iter().map(|pod| pod.namespace.as_str()).collect();
+    let namespaces: Vec<_> = list
+        .items
+        .iter()
+        .map(|pod| pod.namespace.as_str())
+        .collect();
     assert_eq!(namespaces, ["blog", "shop"]);
 
     server.put_pod("shop", "api", RUNNING);
-    let list = wait_until(&mut watch, |list| list.pods.len() == 3);
+    let list = wait_until(&mut watch, |list| list.items.len() == 3);
     assert_eq!(names(&list), ["web", "api", "web"]);
 
     server.put_pod("shop", "api", CRASHING);
-    let list = wait_until(&mut watch, |list| list.pods[1].status == "CrashLoopBackOff");
-    assert!(list.pods[1].needs_attention(SystemTime::now()));
+    let list = wait_until(&mut watch, |list| {
+        list.items[1].status == "CrashLoopBackOff"
+    });
+    assert!(list.items[1].needs_attention(SystemTime::now()));
 
     server.delete_pod("shop", "api");
     wait_until(&mut watch, |list| names(list) == ["web", "web"]);
@@ -96,7 +105,7 @@ fn follows_only_the_chosen_namespace() {
     wait_until(&mut watch, |list| names(list) == ["web"]);
     server.put_pod("blog", "another", RUNNING);
     server.put_pod("shop", "api", RUNNING);
-    let list = wait_until(&mut watch, |list| list.pods.len() > 1);
+    let list = wait_until(&mut watch, |list| list.items.len() > 1);
     assert_eq!(names(&list), ["api", "web"]);
 }
 
@@ -135,7 +144,7 @@ fn a_refusal_stops_at_first_but_not_after_a_restart() {
     };
     assert_eq!(
         message,
-        "you are not allowed to list pods in all namespaces"
+        "you are not allowed to list pods in all namespaces. Choose one namespace instead"
     );
     assert!(wait(refused.next()).is_none(), "the watch has ended");
 
@@ -164,7 +173,12 @@ fn many_changes_cause_few_updates() {
         server.put_pod("shop", &format!("web-{index:04}"), RUNNING);
     }
     let mut updates = 0;
-    while wait(watch.next()).expect("the watch is running").pods.len() < 2000 {
+    while wait(watch.next())
+        .expect("the watch is running")
+        .items
+        .len()
+        < 2000
+    {
         updates += 1;
     }
     let allowed = started.elapsed().as_millis() / 100 + 1;
@@ -186,4 +200,21 @@ fn dropping_the_watch_stops_it() {
     server.start_again();
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(server.requests().len(), before);
+}
+
+#[test]
+fn follows_the_names_of_namespaces() {
+    let (server, backend, cluster) = connect(FakeCluster::start());
+    server.put_pod("shop", "web", RUNNING);
+    let mut watch = backend.watch_namespaces(&cluster);
+    let list = wait(watch.next()).expect("a list");
+    assert_eq!(list.state, WatchState::Live);
+    assert_eq!(list.items, [Arc::new("shop".to_owned())]);
+
+    server.put_pod("blog", "web", RUNNING);
+    let list = wait(watch.next()).expect("a list");
+    assert_eq!(
+        list.items,
+        ["blog", "shop"].map(|name| Arc::new(name.to_owned()))
+    );
 }

@@ -10,6 +10,7 @@ use gpui_kit::{
         button::Button,
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
+        searchable_list::SearchableListDelegate,
         select::{SearchableVec, Select, SelectEvent, SelectState},
         sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem},
         status_bar::StatusBar,
@@ -21,7 +22,10 @@ use gpui_kit::{
 };
 use podsight_core::{Backend, Cluster, PodList, WatchState};
 
-use crate::pod_table::{Grouping, PodTable};
+use crate::{
+    namespace_list::NamespaceList,
+    pod_table::{Grouping, PodTable},
+};
 
 /// Ages and health depend on the time, not only on what the cluster sends.
 const TICK: Duration = Duration::from_secs(30);
@@ -38,25 +42,38 @@ pub struct ClusterView {
     /// Missing until the first complete list.
     count: Option<usize>,
     clusters: Entity<SelectState<Names>>,
+    namespaces: Entity<SelectState<NamespaceList>>,
+    /// The names in the switcher: all of them, or the ones used so far if
+    /// listing them is forbidden.
+    known_namespaces: Vec<String>,
     filter: Entity<InputState>,
     /// The table row selected last, to know which way the selection moves.
     selected: usize,
     table: Entity<TableState<PodTable>>,
     /// Replacing this stops the previous watch.
     _watching: Task<()>,
+    _watching_namespaces: Task<()>,
     _ticking: Task<()>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
-/// The user wants to connect to this context, possibly the same one again.
-pub struct SwitchCluster(pub String);
+pub enum ClusterEvent {
+    /// The user picked another context.
+    Switch { context: String },
+    /// Connect to the same context again, and show the same namespace.
+    Reconnect {
+        context: String,
+        namespace: Option<String>,
+    },
+}
 
-impl EventEmitter<SwitchCluster> for ClusterView {}
+impl EventEmitter<ClusterEvent> for ClusterView {}
 
 impl ClusterView {
     pub fn new(
         backend: Rc<Backend>,
         cluster: Cluster,
+        namespace: Option<String>,
         contexts: Vec<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -65,6 +82,12 @@ impl ClusterView {
         let clusters = cx.new(|cx| {
             let current = current.map(|row| IndexPath::default().row(row));
             SelectState::new(SearchableVec::new(contexts), current, window, cx).searchable(true)
+        });
+        let known_namespaces: Vec<_> = namespace.iter().cloned().collect();
+        let namespaces = cx.new(|cx| {
+            let list = NamespaceList::new(&known_namespaces);
+            let selected = list.position(&namespace);
+            SelectState::new(list, selected, window, cx).searchable(true)
         });
         let table = cx.new(|cx| {
             TableState::new(PodTable::new(), window, cx)
@@ -76,9 +99,20 @@ impl ClusterView {
         let subscriptions = [
             cx.subscribe(&clusters, |_, _, event: &SelectEvent<Names>, cx| {
                 if let SelectEvent::Confirm(Some(name)) = event {
-                    cx.emit(SwitchCluster(name.to_string()));
+                    cx.emit(ClusterEvent::Switch {
+                        context: name.to_string(),
+                    });
                 }
             }),
+            cx.subscribe_in(
+                &namespaces,
+                window,
+                |this, _, event: &SelectEvent<NamespaceList>, window, cx| {
+                    if let SelectEvent::Confirm(Some(namespace)) = event {
+                        this.pick_namespace(namespace.clone(), window, cx);
+                    }
+                },
+            ),
             cx.subscribe(&filter, |this, filter, event, cx| {
                 if let InputEvent::Change = event {
                     let text = filter.read(cx).value();
@@ -96,7 +130,10 @@ impl ClusterView {
         // The arrow keys should work right away.
         table.focus_handle(cx).focus(window, cx);
         let mut this = Self {
-            namespace: cluster.namespace().map(str::to_owned),
+            _watching_namespaces: Self::watch_namespaces(&backend, &cluster, window, cx),
+            namespace,
+            namespaces,
+            known_namespaces,
             backend,
             cluster,
             state: WatchState::Loading,
@@ -133,10 +170,74 @@ impl ClusterView {
         });
     }
 
+    fn watch_namespaces(
+        backend: &Backend,
+        cluster: &Cluster,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let mut namespaces = backend.watch_namespaces(cluster);
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(list) = namespaces.next().await {
+                // Without permission, the switcher keeps what it knows.
+                if list.state != WatchState::Live {
+                    continue;
+                }
+                let names = list.items.iter().map(|name| name.to_string()).collect();
+                let update = this.update_in(cx, |this, window, cx| {
+                    this.known_namespaces = names;
+                    this.list_namespaces(window, cx);
+                });
+                if update.is_err() {
+                    return;
+                }
+            }
+        })
+    }
+
+    fn list_namespaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Keep the chosen one, even when it was deleted or never existed.
+        if let Some(current) = &self.namespace
+            && let Err(place) = self.known_namespaces.binary_search(current)
+        {
+            self.known_namespaces.insert(place, current.clone());
+        }
+        let list = NamespaceList::new(&self.known_namespaces);
+        self.namespaces
+            .update(cx, |select, cx| select.set_items(list, window, cx));
+    }
+
+    fn pick_namespace(
+        &mut self,
+        namespace: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Back to the pods, so the arrow keys work on them.
+        self.table.focus_handle(cx).focus(window, cx);
+        if namespace == self.namespace {
+            return;
+        }
+        self.namespace = namespace;
+        self.list_namespaces(window, cx);
+        self.state = WatchState::Loading;
+        self.count = None;
+        let has_one_namespace = self.namespace.is_some();
+        // Pods of the previous namespace must not look like this one's.
+        self.update_table(cx, |table| {
+            table.is_loading = true;
+            table.set_pods(Vec::new());
+            if has_one_namespace && table.grouping() == Grouping::Namespace {
+                table.set_grouping(Grouping::Health);
+            }
+        });
+        self.watch(cx);
+    }
+
     fn show(&mut self, list: PodList, cx: &mut Context<Self>) {
         self.state = list.state;
         if self.state == WatchState::Live {
-            self.count = Some(list.pods.len());
+            self.count = Some(list.items.len());
         }
         let is_loading = self.state == WatchState::Loading;
         let empty_message = match self.count {
@@ -148,7 +249,7 @@ impl ClusterView {
             delegate.is_loading = is_loading;
             delegate.empty_message = empty_message;
         });
-        self.update_table(cx, |table| table.set_pods(list.pods));
+        self.update_table(cx, |table| table.set_pods(list.items));
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
@@ -277,6 +378,7 @@ impl ClusterView {
             Alert::warning("problem-text", message.clone())
         };
         let context = self.cluster.context().to_owned();
+        let namespace = self.namespace.clone();
         Some(
             div()
                 .id("problem")
@@ -289,9 +391,16 @@ impl ClusterView {
                 .pb_3()
                 .child(div().flex_1().min_w_0().child(alert.title(title)))
                 .when(is_final, |row| {
-                    row.child(Button::new("reconnect").label("Reconnect").on_click(
-                        cx.listener(move |_, _, _, cx| cx.emit(SwitchCluster(context.clone()))),
-                    ))
+                    row.child(
+                        Button::new("reconnect")
+                            .label("Reconnect")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(ClusterEvent::Reconnect {
+                                    context: context.clone(),
+                                    namespace: namespace.clone(),
+                                });
+                            })),
+                    )
                 }),
         )
     }
@@ -302,10 +411,6 @@ impl ClusterView {
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(text)
-        };
-        let namespace = match &self.namespace {
-            Some(name) => SharedString::from(name),
-            None => "All namespaces".into(),
         };
         Sidebar::new("sidebar")
             .collapsible(SidebarCollapsible::None)
@@ -326,13 +431,11 @@ impl ClusterView {
                     )
                     .child(
                         div().v_flex().gap_1().child(caption("Namespace")).child(
-                            div()
+                            Select::new(&self.namespaces)
                                 .id("namespace")
-                                .test_support()
-                                .aria_label(namespace.clone())
-                                .truncate()
-                                .text_sm()
-                                .child(namespace),
+                                .accessibility_label("Namespace")
+                                .search_placeholder("Find or type a name")
+                                .small(),
                         ),
                     ),
             )

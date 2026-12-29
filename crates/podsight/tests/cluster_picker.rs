@@ -62,7 +62,7 @@ async fn picking_a_context_opens_the_cluster(cx: &mut TestAppContext) {
     with_window(cx, window, |window, _| {
         assert!(window.try_find("context-kind-dev").is_none());
     });
-    assert_eq!(label(cx, window, "namespace"), "All namespaces");
+    assert_eq!(label(cx, window, "pod-count"), "0");
 }
 
 #[gpui_kit::test]
