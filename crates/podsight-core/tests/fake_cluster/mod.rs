@@ -9,6 +9,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
     sync::{Arc, Condvar, Mutex, MutexGuard},
+    time::Duration,
 };
 
 pub const RUNNING: &str = r#"{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}"#;
@@ -101,6 +102,18 @@ impl FakeCluster {
     pub fn requests(&self) -> Vec<String> {
         self.shared.lock().requests.clone()
     }
+
+    /// Waits until this many requests have arrived.
+    pub fn wait_for_requests(&self, count: usize) {
+        let limit = Duration::from_secs(20);
+        let state = self.shared.lock();
+        let (_state, result) = self
+            .shared
+            .changed
+            .wait_timeout_while(state, limit, |state| state.requests.len() < count)
+            .expect("no test thread panicked");
+        assert!(!result.timed_out(), "fewer than {count} requests arrived");
+    }
 }
 
 impl State {
@@ -156,6 +169,7 @@ impl Shared {
             return Ok(());
         }
         state.requests.push(path.to_owned());
+        self.changed.notify_all();
         if state.forbidden.iter().any(|forbidden| forbidden == path) {
             drop(state);
             let body = r#"{"kind":"Status","apiVersion":"v1","status":"Failure","message":"pods is forbidden: User \"fake-user\"","reason":"Forbidden","code":403}"#;

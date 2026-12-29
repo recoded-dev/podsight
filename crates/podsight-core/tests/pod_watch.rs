@@ -176,6 +176,8 @@ fn dropping_the_watch_stops_it() {
     let (server, backend, cluster) = connect(FakeCluster::start());
     let mut watch = backend.watch_pods(&cluster, None);
     wait_until(&mut watch, |list| list.state == WatchState::Live);
+    // The version, the list, and the watch request that follows it.
+    server.wait_for_requests(3);
     drop(watch);
 
     // A running watch would come back after this restart.
