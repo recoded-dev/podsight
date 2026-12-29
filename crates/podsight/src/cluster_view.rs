@@ -25,13 +25,14 @@ use gpui_kit::{
     prelude::*,
     px, rems,
 };
-use podsight_core::{Backend, Cluster, PodList, PodRow, WatchState};
+use podsight_core::{Backend, Cluster, PodList, PodRow, PodUsage, WatchState, WatchedList};
 
 use crate::{
     menu::bind_in,
     namespace_list::{NamespaceList, Namespaces, NamespacesChosen},
     pod_table::{Clicked, Grouping, PodTable, Sorted},
     pod_view::{PodView, PodViewEvent},
+    text::upper,
 };
 
 actions!(
@@ -110,7 +111,9 @@ struct Details {
 
 struct Watched {
     list: PodList,
+    usage: WatchedList<PodUsage>,
     _watching: Task<()>,
+    _measuring: Task<()>,
 }
 
 pub enum ClusterEvent {
@@ -289,11 +292,31 @@ impl ClusterView {
         }
         self.count = None;
         self.show(cx);
+        self.show_usage(cx);
     }
 
     fn watch(&self, place: Option<String>, cx: &Context<Self>) -> Watched {
         let mut pods = self.backend.watch_pods(&self.cluster, place.as_deref());
+        let mut usage = self.backend.watch_usage(&self.cluster, place.as_deref());
+        let measured = place.clone();
         Watched {
+            usage: WatchedList {
+                items: Vec::new(),
+                state: WatchState::Loading,
+            },
+            _measuring: cx.spawn(async move |this, cx| {
+                while let Some(list) = usage.next().await {
+                    let update = this.update(cx, |this, cx| {
+                        if let Some(watched) = this.watched.get_mut(&measured) {
+                            watched.usage = list;
+                            this.show_usage(cx);
+                        }
+                    });
+                    if update.is_err() {
+                        return;
+                    }
+                }
+            }),
             list: PodList {
                 items: Vec::new(),
                 state: WatchState::Loading,
@@ -368,6 +391,20 @@ impl ClusterView {
             delegate.empty_message = empty_message;
         });
         self.update_table(cx, |table| table.set_pods(list.items));
+    }
+
+    fn show_usage(&mut self, cx: &mut Context<Self>) {
+        let list = WatchedList::combine(self.watched.values().map(|watched| &watched.usage));
+        let problem = match list.state {
+            WatchState::Loading | WatchState::Live => None,
+            WatchState::Reconnecting { message }
+            | WatchState::Stopped { message }
+            | WatchState::Incomplete { message } => Some(upper(&message).into()),
+        };
+        self.update_table(cx, |table| {
+            table.usage_problem = problem;
+            table.set_usage(&list.items);
+        });
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {

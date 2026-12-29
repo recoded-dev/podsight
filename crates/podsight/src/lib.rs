@@ -1,5 +1,6 @@
 //! The PodSight UI. Kubernetes access lives in `podsight-core`.
 
+mod amount;
 mod cluster_picker;
 mod cluster_view;
 mod event_row;

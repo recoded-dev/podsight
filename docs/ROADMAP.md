@@ -65,4 +65,4 @@ Finish milestones in order. Each ends in something usable.
 
 ## Later
 
-Exec into a container, port forwarding, metrics, Helm.
+Exec into a container, port forwarding, metrics over time, Helm.

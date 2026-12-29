@@ -239,3 +239,40 @@ async fn everything_fits_in_the_smallest_window(cx: &mut TestAppContext) {
     );
     assert!(list.right() <= close.left(), "the status is at {list:?}");
 }
+
+#[gpui_kit::test]
+async fn details_show_cpu_and_memory(cx: &mut TestAppContext) {
+    let server = FakeCluster::start();
+    let spec = r#""containers":[{"name":"app","image":"shop/app:2","resources":{"limits":{"cpu":"500m","memory":"256Mi"}}}]"#;
+    server.put_pod_with_spec("shop", "api", spec, RUNNING);
+    server.put_pod("shop", "new", RUNNING);
+    server.set_usage("shop", "api", "250m", "64Mi");
+    let window = open(cx, contexts(&server.url)).await;
+    click(cx, window, "context-kind-dev");
+    wait_for_label(cx, window, "pod-count", "2");
+
+    click(cx, window, ("row", 1_usize));
+    wait_for_label(cx, window, "details-cpu", "0.25 cores");
+    assert_eq!(label(cx, window, "details-memory"), "64 MiB");
+    wait_for_label(
+        cx,
+        window,
+        "container-app",
+        "app, Running, Uses 0.25 of 0.5 CPU cores and 64 MiB of 256 MiB memory.",
+    );
+
+    click(cx, window, ("row", 2_usize));
+    wait_for_label(cx, window, "details-usage", "Not measured yet.");
+}
+
+#[gpui_kit::test]
+async fn details_explain_why_nothing_is_measured(cx: &mut TestAppContext) {
+    let (_server, window) = open_cluster(cx).await;
+    click(cx, window, ("row", 1_usize));
+    wait_for_label(
+        cx,
+        window,
+        "details-usage",
+        "This cluster does not measure CPU and memory.",
+    );
+}

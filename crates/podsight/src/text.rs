@@ -28,6 +28,13 @@ pub fn read_only_editor(window: &mut Window, cx: &mut Context<EditorState>) -> E
     editor
 }
 
+/// For the start of a sentence.
+pub fn upper(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters.next().map(|first| first.to_uppercase());
+    first.into_iter().flatten().chain(letters).collect()
+}
+
 /// An icon next to the first of several lines.
 pub fn line_icon(icon: IconName) -> Icon {
     // Half of what the line is higher than the icon.

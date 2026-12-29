@@ -19,16 +19,17 @@ use gpui_kit::{
     rems,
 };
 use podsight_core::{
-    Backend, Cluster, Container, ContainerRole, ContainerState, PodCondition, PodDetails, PodEvent,
-    PodRow, WatchState, WatchedList, explain, newest_first,
+    Backend, Cluster, Container, ContainerRole, ContainerState, Limits, PodCondition, PodDetails,
+    PodEvent, PodRow, PodUsage, Usage, WatchState, WatchedList, explain, newest_first,
 };
 
 use crate::{
+    amount,
     event_row::event_row,
     explanation_box::explanation_box,
     log_view::LogView,
     status::status_label,
-    text::{LINE_HEIGHT, line_icon, text},
+    text::{LINE_HEIGHT, line_icon, text, upper},
     yaml_view::YamlView,
 };
 
@@ -63,6 +64,7 @@ pub struct PodView {
     state: WatchState,
     /// Missing until it is known which pod has this name.
     events: Option<Events>,
+    usage: WatchedList<PodUsage>,
     page: Page,
     /// Loaded when the user first opens them. They stay current after that.
     logs: Option<Entity<LogView>>,
@@ -72,6 +74,7 @@ pub struct PodView {
     /// A tab has its own button to close it.
     is_tab: bool,
     _watching: Task<()>,
+    _measuring: Task<()>,
 }
 
 struct Events {
@@ -98,6 +101,7 @@ impl PodView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut pods = backend.watch_pod(cluster, &pod.namespace, &pod.name);
+        let mut usage = backend.watch_pod_usage(cluster, &pod.namespace, &pod.name);
         Self {
             backend: backend.clone(),
             cluster: cluster.clone(),
@@ -107,6 +111,21 @@ impl PodView {
             is_deleted: false,
             state: WatchState::Loading,
             events: None,
+            usage: WatchedList {
+                items: Vec::new(),
+                state: WatchState::Loading,
+            },
+            _measuring: cx.spawn(async move |this, cx| {
+                while let Some(list) = usage.next().await {
+                    let update = this.update(cx, |this, cx| {
+                        this.usage = list;
+                        cx.notify();
+                    });
+                    if update.is_err() {
+                        return;
+                    }
+                }
+            }),
             page: Page::Overview,
             logs: None,
             yaml: None,
@@ -412,6 +431,32 @@ impl PodView {
             )
     }
 
+    /// What the pod uses, or why that is not known.
+    fn usage_facts(&self, details: &PodDetails) -> Vec<(&'static str, String)> {
+        let is_running = |container: &Container| container.state == ContainerState::Running;
+        if self.is_deleted || !details.containers.iter().any(is_running) {
+            return Vec::new();
+        }
+        if let Some(usage) = self.usage.items.first().and_then(|usage| usage.total()) {
+            let cores = amount::short_cores(usage.cpu);
+            let unit = if cores == "1" { "core" } else { "cores" };
+            return vec![
+                ("CPU", format!("{cores} {unit}")),
+                ("Memory", amount::memory(usage.memory)),
+            ];
+        }
+        let reason = match &self.usage.state {
+            WatchState::Loading => return Vec::new(),
+            WatchState::Live => {
+                "Not measured yet. That can take a minute after a pod starts.".to_owned()
+            }
+            WatchState::Reconnecting { message }
+            | WatchState::Stopped { message }
+            | WatchState::Incomplete { message } => upper(message),
+        };
+        vec![("Usage", reason)]
+    }
+
     fn overview(&self, details: &PodDetails, cx: &Context<Self>) -> impl IntoElement + use<> {
         let pod = &details.row;
         let now = SystemTime::now();
@@ -453,6 +498,17 @@ impl PodView {
                             .child(status_label(pod.health(now), pod.status.clone(), cx)),
                         cx,
                     ))
+                    .children(self.usage_facts(details).into_iter().map(|(name, value)| {
+                        let value = div()
+                            .id(SharedString::from(format!(
+                                "details-{}",
+                                name.to_lowercase()
+                            )))
+                            .test_support()
+                            .aria_label(value.clone())
+                            .child(text(name, value));
+                        fact(name, value, cx)
+                    }))
                     .children(facts.into_iter().filter_map(|(name, value)| {
                         let value = text(name, value?);
                         Some(fact(name, value, cx))
@@ -460,7 +516,11 @@ impl PodView {
             )
             .child(section("Containers", cx).children({
                 let containers = details.containers.iter();
-                containers.map(|container| container_card(container, cx))
+                containers.map(|container| {
+                    let usage = self.usage.items.first();
+                    let usage = usage.and_then(|usage| usage.container(&container.name));
+                    container_card(container, usage.filter(|_| !self.is_deleted), cx)
+                })
             }))
             .when(!details.conditions.is_empty(), |overview| {
                 overview.child(
@@ -530,7 +590,25 @@ fn fact(name: &'static str, value: impl IntoElement, cx: &App) -> Div {
         .child(div().flex_1().min_w_0().child(value))
 }
 
-fn container_card(container: &Container, cx: &App) -> impl IntoElement + use<> {
+/// Such as `Uses 0.25 of 0.5 CPU cores and 64 MiB of 256 MiB memory.`
+fn usage_text(usage: Usage, limits: Limits) -> String {
+    let of = |used: f64, limit: Option<f64>, text: fn(f64) -> String| match limit {
+        Some(limit) => format!("{} of {}", text(used), text(limit)),
+        None => text(used),
+    };
+    format!(
+        "Uses {} CPU cores and {} memory.",
+        of(usage.cpu, limits.cpu, amount::short_cores),
+        of(usage.memory, limits.memory, amount::memory)
+    )
+}
+
+fn container_card(
+    container: &Container,
+    usage: Option<Usage>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let usage = usage.map(|usage| usage_text(usage, container.limits));
     let (health, status) = container.status();
     let role = match container.role {
         ContainerRole::Main => None,
@@ -558,7 +636,7 @@ fn container_card(container: &Container, cx: &App) -> impl IntoElement + use<> {
     };
     let label = [Some(container.name.clone()), Some(status.clone())]
         .into_iter()
-        .chain([restarts.clone()])
+        .chain([restarts.clone(), usage.clone()])
         .flatten()
         .collect::<Vec<_>>()
         .join(", ");
@@ -587,6 +665,7 @@ fn container_card(container: &Container, cx: &App) -> impl IntoElement + use<> {
         )
         .child(status_label(health, status, cx))
         .children(restarts)
+        .children(usage)
         .children(message.map(|message| {
             text("message", message)
                 .text_sm()

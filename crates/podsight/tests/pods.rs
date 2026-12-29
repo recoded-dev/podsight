@@ -369,7 +369,7 @@ async fn a_double_click_on_a_divider_fits_the_column(cx: &mut TestAppContext) {
         })
     };
     let (name, namespace) = (fit(0_usize), fit(1));
-    assert!(namespace < px(140.), "{namespace} for a short text");
+    assert!(namespace < px(120.), "{namespace} for a short text");
     assert!(name > namespace * 1.5, "{name} for a long text");
     assert!(name < px(500.), "{name} is more than the text needs");
 }
@@ -415,6 +415,33 @@ async fn a_click_on_a_header_sorts_within_the_groups(cx: &mut TestAppContext) {
     assert_eq!(rows(cx, window)[3..], ["a", "aa", "b", "c"]);
     press(cx, window, &["up"]);
     assert_eq!(selected(cx, window).as_deref(), Some("z"));
+}
+
+#[gpui_kit::test]
+async fn cpu_and_memory_are_shown_and_sorted(cx: &mut TestAppContext) {
+    let server = FakeCluster::start();
+    for name in ["a", "b", "c"] {
+        server.put_pod("shop", name, RUNNING);
+    }
+    server.set_usage("shop", "a", "50m", "1536Mi");
+    server.set_usage("shop", "b", "250m", "64Mi");
+    let window = open_cluster(cx, &server).await;
+    let a = "a, shop, Running, 0, 0.050, 1.5 GiB, ";
+    wait_for_label(cx, window, ("row", 1_usize), a);
+    let b = "b, shop, Running, 0, 0.250, 64 MiB, ";
+    assert!(label(cx, window, ("row", 2_usize)).starts_with(b));
+    let c = "c, shop, Running, 0, –, –, ";
+    assert!(label(cx, window, ("row", 3_usize)).starts_with(c));
+
+    let mut sort = |column: usize| {
+        click(cx, window, ("col-header", column));
+        cx.run_until_parked();
+        rows(cx, window)[1..].join(" ")
+    };
+    let (cpu, memory) = (4, 5);
+    assert_eq!(sort(cpu), "b a c", "the busiest comes first");
+    assert_eq!(sort(memory), "a b c");
+    assert_eq!(sort(memory), "c b a");
 }
 
 #[gpui_kit::test]

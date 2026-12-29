@@ -1,4 +1,9 @@
-use std::{cmp::Ordering, collections::BTreeMap, sync::Arc, time::SystemTime};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::SystemTime,
+};
 
 use gpui_kit::{
     App, ClickEvent, Context, Div, EventEmitter, InteractiveElement, IntoElement, ParentElement,
@@ -7,19 +12,28 @@ use gpui_kit::{
     component::{
         ActiveTheme, StyledExt,
         table::{Column, ColumnSort, TableDelegate, TableState},
+        tooltip::Tooltip,
     },
-    div, px, rems,
+    div,
+    prelude::*,
+    px, rems,
 };
-use podsight_core::PodRow;
+use podsight_core::{PodRow, PodUsage, Usage};
 
-use crate::status::{STATUS_GAP, STATUS_ICON, status_label};
+use crate::{
+    amount,
+    status::{STATUS_GAP, STATUS_ICON, status_label},
+};
 
 const NAME: usize = 0;
 const NAMESPACE: usize = 1;
 const STATUS: usize = 2;
 const RESTARTS: usize = 3;
-const AGE: usize = 4;
-const NODE: usize = 5;
+const CPU: usize = 4;
+const MEMORY: usize = 5;
+const AGE: usize = 6;
+const NODE: usize = 7;
+const COLUMNS: usize = 8;
 
 const COMPACT: [usize; 2] = [NAME, STATUS];
 
@@ -68,8 +82,8 @@ type Sort = (usize, ColumnSort);
 /// The order when a column is sorted for the first time.
 fn first_direction(column: usize) -> ColumnSort {
     match column {
-        // The most restarts are what someone looks for.
-        RESTARTS => ColumnSort::Descending,
+        // The highest numbers are what someone looks for.
+        RESTARTS | CPU | MEMORY => ColumnSort::Descending,
         _ => ColumnSort::Ascending,
     }
 }
@@ -92,12 +106,20 @@ fn next_sort(current: Option<Sort>, column: usize) -> Option<Sort> {
 
 /// Compares what a column stands for, so not the text in it: 9 restarts are
 /// fewer than 10, and 2 days are more than 3 hours.
-fn compare(a: &PodRow, b: &PodRow, (column, direction): Sort) -> Ordering {
+fn compare(a: &Shown, b: &Shown, (column, direction): Sort) -> Ordering {
+    let usage = |of: fn(Usage) -> f64| {
+        // Pods that are not measured count as less than nothing.
+        let of = |shown: &Shown| shown.usage.map_or(-1., of);
+        of(a).total_cmp(&of(b))
+    };
+    let (a, b) = (&a.pod, &b.pod);
     let ascending = match column {
         NAME => a.name.cmp(&b.name),
         NAMESPACE => a.namespace.cmp(&b.namespace),
         STATUS => a.status.cmp(&b.status),
         RESTARTS => a.restarts.cmp(&b.restarts),
+        CPU => usage(|usage| usage.cpu),
+        MEMORY => usage(|usage| usage.memory),
         // The youngest pod was created last.
         AGE => b.created.cmp(&a.created),
         _ => a.node.cmp(&b.node),
@@ -112,13 +134,24 @@ fn compare(a: &PodRow, b: &PodRow, (column, direction): Sort) -> Ordering {
 #[derive(Debug, PartialEq)]
 enum Row {
     Heading { title: SharedString, count: usize },
-    Pod(Arc<PodRow>),
+    Pod(Shown),
 }
+
+#[derive(Clone, Debug, PartialEq)]
+struct Shown {
+    pod: Arc<PodRow>,
+    /// Missing if the cluster doesn't measure it, or not yet.
+    usage: Option<Usage>,
+}
+
+/// What each pod uses, by namespace and then by name.
+type Usages = HashMap<String, HashMap<String, Usage>>;
 
 /// Filters pods by name and puts them in groups. The order only counts within
 /// a group, so problems stay on top. Equal pods keep the order they had.
 fn arrange(
     pods: &[Arc<PodRow>],
+    usages: &Usages,
     grouping: Grouping,
     sort: Option<Sort>,
     filter: &str,
@@ -129,14 +162,21 @@ fn arrange(
     let mut shown: Vec<_> = pods
         .iter()
         .filter(|pod| pod.name.contains(&filter))
+        .map(|pod| Shown {
+            pod: pod.clone(),
+            usage: usages
+                .get(&pod.namespace)
+                .and_then(|usages| usages.get(&pod.name))
+                .copied(),
+        })
         .collect();
     if let Some(sort) = sort {
         shown.sort_by(|a, b| compare(a, b, sort));
     }
     let mut groups = BTreeMap::<_, Vec<_>>::new();
-    for pod in shown {
-        let group = groups.entry(grouping.group(pod, now)).or_default();
-        group.push(Row::Pod(pod.clone()));
+    for shown in &shown {
+        let group = groups.entry(grouping.group(&shown.pod, now)).or_default();
+        group.push(Row::Pod(shown.clone()));
     }
     let mut rows = Vec::with_capacity(pods.len() + groups.len());
     for ((_, title), group) in groups {
@@ -168,6 +208,9 @@ impl EventEmitter<Clicked> for TableState<PodTable> {}
 /// The rows and columns of the pod table.
 pub struct PodTable {
     pods: Vec<Arc<PodRow>>,
+    usages: Usages,
+    /// Why there is no usage, if there is a reason.
+    pub usage_problem: Option<SharedString>,
     /// The pods as shown: filtered, and grouped under headings.
     rows: Vec<Row>,
     grouping: Grouping,
@@ -189,6 +232,8 @@ impl PodTable {
     pub fn new() -> Self {
         Self {
             pods: Vec::new(),
+            usages: Usages::new(),
+            usage_problem: None,
             rows: Vec::new(),
             grouping: Grouping::Health,
             sort: None,
@@ -208,6 +253,17 @@ impl PodTable {
         self.arrange();
     }
 
+    pub fn set_usage(&mut self, usages: &[Arc<PodUsage>]) {
+        self.usages.clear();
+        for pod in usages {
+            if let Some(total) = pod.total() {
+                let namespace = self.usages.entry(pod.namespace.clone()).or_default();
+                namespace.insert(pod.name.clone(), total);
+            }
+        }
+        self.arrange();
+    }
+
     pub fn set_grouping(&mut self, grouping: Grouping) {
         self.grouping = grouping;
         self.arrange();
@@ -221,7 +277,14 @@ impl PodTable {
     /// Sorts the pods into groups again, for the current time.
     pub fn arrange(&mut self) {
         self.now = SystemTime::now();
-        self.rows = arrange(&self.pods, self.grouping, self.sort, &self.filter, self.now);
+        self.rows = arrange(
+            &self.pods,
+            &self.usages,
+            self.grouping,
+            self.sort,
+            &self.filter,
+            self.now,
+        );
     }
 
     pub fn grouping(&self) -> Grouping {
@@ -254,8 +317,12 @@ impl PodTable {
     }
 
     pub fn pod(&self, row: usize) -> Option<&Arc<PodRow>> {
+        self.shown_at(row).map(|shown| &shown.pod)
+    }
+
+    fn shown_at(&self, row: usize) -> Option<&Shown> {
         match self.rows.get(row)? {
-            Row::Pod(pod) => Some(pod),
+            Row::Pod(shown) => Some(shown),
             Row::Heading { .. } => None,
         }
     }
@@ -266,12 +333,30 @@ impl PodTable {
         cx.emit(Sorted);
     }
 
-    fn text(&self, pod: &PodRow, column: usize) -> SharedString {
+    /// What a column means, for those with a title that doesn't say it all.
+    fn explain(&self, column: usize) -> Option<SharedString> {
+        let explanation = match column {
+            CPU => "CPU cores in use: 0.500 is half of one core.",
+            MEMORY => "Memory in use.",
+            _ => return None,
+        };
+        let problem = self.usage_problem.clone();
+        Some(problem.unwrap_or_else(|| explanation.into()))
+    }
+
+    fn text(&self, shown: &Shown, column: usize) -> SharedString {
+        let pod = &shown.pod;
+        let usage = |text: fn(Usage) -> String| match shown.usage {
+            Some(usage) => text(usage).into(),
+            None => "–".into(),
+        };
         match column {
             NAME => pod.name.clone().into(),
             NAMESPACE => pod.namespace.clone().into(),
             STATUS => pod.status.clone().into(),
             RESTARTS => pod.restarts.to_string().into(),
+            CPU => usage(|usage| amount::cores(usage.cpu)),
+            MEMORY => usage(|usage| amount::memory(usage.memory)),
             AGE => pod.age(self.now).unwrap_or_default().into(),
             NODE => pod.node.clone().unwrap_or_else(|| "None".into()).into(),
             _ => SharedString::default(),
@@ -281,7 +366,11 @@ impl PodTable {
 
 impl TableDelegate for PodTable {
     fn columns_count(&self, _: &App) -> usize {
-        if self.is_compact { COMPACT.len() } else { 6 }
+        if self.is_compact {
+            COMPACT.len()
+        } else {
+            COLUMNS
+        }
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -298,13 +387,15 @@ impl TableDelegate for PodTable {
         };
         let column = match index {
             NAME => Column::new("name", "Name").width(px(180.)),
-            NAMESPACE => Column::new("namespace", "Namespace").width(px(140.)),
-            STATUS => Column::new("status", "Status").width(px(170.)),
+            NAMESPACE => Column::new("namespace", "Namespace").width(px(120.)),
+            STATUS => Column::new("status", "Status").width(px(160.)),
             RESTARTS => Column::new("restarts", "Restarts")
-                .width(px(100.))
+                .width(px(90.))
                 .text_right(),
-            AGE => Column::new("age", "Age").width(px(70.)).text_right(),
-            _ => Column::new("node", "Node").width(px(160.)),
+            CPU => Column::new("cpu", "CPU").width(px(75.)).text_right(),
+            MEMORY => Column::new("memory", "Memory").width(px(90.)).text_right(),
+            AGE => Column::new("age", "Age").width(px(65.)).text_right(),
+            _ => Column::new("node", "Node").width(px(150.)),
         };
         let widths = self.widths.as_ref().filter(|_| !self.is_compact);
         let resized = widths.and_then(|widths| widths.get(index));
@@ -350,7 +441,7 @@ impl TableDelegate for PodTable {
             .rows
             .iter()
             .filter_map(|row| match row {
-                Row::Pod(pod) => Some(self.text(pod, index)),
+                Row::Pod(shown) => Some(self.text(shown, index)),
                 Row::Heading { .. } => None,
             })
             .collect();
@@ -380,6 +471,7 @@ impl TableDelegate for PodTable {
     ) -> impl IntoElement {
         let title = self.column(index, cx).name;
         let index = self.column_at(index);
+        let explanation = self.explain(index);
         // The dark theme's own colour for table heads is too hard to read.
         div()
             .id(("sort", index))
@@ -390,6 +482,9 @@ impl TableDelegate for PodTable {
             .on_click(cx.listener(move |table, _, _, cx| {
                 table.delegate_mut().sort_by(index, cx);
             }))
+            .when_some(explanation, |title, explanation| {
+                title.tooltip(move |window, cx| Tooltip::new(explanation.clone()).build(window, cx))
+            })
             .child(title)
     }
 
@@ -402,8 +497,8 @@ impl TableDelegate for PodTable {
         let element = div().id(("row", row));
         let (title, count) = match self.rows.get(row) {
             Some(Row::Heading { title, count }) => (title, count),
-            Some(Row::Pod(pod)) => {
-                let pod = pod.clone();
+            Some(Row::Pod(shown)) => {
+                let pod = shown.pod.clone();
                 return element.on_click(cx.listener(move |_, click: &ClickEvent, _, cx| {
                     cx.emit(Clicked {
                         pod: pod.clone(),
@@ -443,13 +538,13 @@ impl TableDelegate for PodTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let Some(pod) = self.pod(row) else {
+        let Some(shown) = self.shown_at(row) else {
             return div().into_any_element();
         };
         let column = self.column_at(column);
-        let text = self.text(pod, column);
+        let text = self.text(shown, column);
         match column {
-            STATUS => status_label(pod.health(self.now), text, cx).into_any_element(),
+            STATUS => status_label(shown.pod.health(self.now), text, cx).into_any_element(),
             NAME => div().truncate().child(text).into_any_element(),
             _ => div()
                 .truncate()
@@ -460,7 +555,7 @@ impl TableDelegate for PodTable {
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
-        Some(self.text(self.pod(row)?, self.column_at(column)))
+        Some(self.text(self.shown_at(row)?, self.column_at(column)))
     }
 
     fn row_label(&self, row: usize, cx: &App) -> Option<SharedString> {
@@ -476,7 +571,7 @@ impl TableDelegate for PodTable {
     fn row_key(&self, row: usize, _: &App) -> Option<SelectionKey> {
         let key = match self.rows.get(row)? {
             Row::Heading { title, .. } => format!("group {title}"),
-            Row::Pod(pod) => format!("{}/{}", pod.namespace, pod.name),
+            Row::Pod(shown) => format!("{}/{}", shown.pod.namespace, shown.pod.name),
         };
         Some(SharedString::from(key).into())
     }

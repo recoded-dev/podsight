@@ -117,8 +117,8 @@ impl<T> WatchedList<T> {
 /// Follows a cluster's resources of one kind until it is dropped.
 #[must_use = "dropping a Watch stops it"]
 pub struct Watch<T> {
-    lists: Receiver<WatchedList<T>>,
-    task: JoinHandle<()>,
+    pub(crate) lists: Receiver<WatchedList<T>>,
+    pub(crate) task: JoinHandle<()>,
 }
 
 pub type PodWatch = Watch<PodRow>;

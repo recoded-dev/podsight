@@ -36,6 +36,8 @@ A watch produces many updates, not one result. `Backend::watch_pods` and `watch_
 
 Dropping the `Watch` stops the work.
 
+CPU and memory use are the exception. Kubernetes' metrics API can't be watched, so `Backend::watch_usage` asks for it every 15 seconds, which is how often metrics-server measures. It hands the numbers out as a `Watch` too, so views don't notice the difference. The API is optional. Without it, PodSight says so and looks again once a minute. Numbers don't stay on screen after an error, unlike pods, because nothing would show that they are old.
+
 Kubernetes can list one namespace or all of them, but not a few. So `ClusterView` has one `Watch` for each chosen namespace, and `WatchedList::combine` makes one list of them. This also works for users who may not see all namespaces, which watching everything and filtering it would not. Choosing one more namespace only starts one more watch. If some have stopped and the others are live, the state is `Incomplete`.
 
 After any error the task starts over with a complete list. kube-rs could often continue by itself, but doesn't tell us when it has, so the UI couldn't say that its pods are right again. Attempts are at most 10 seconds apart. Two kinds of errors stop the watch until the user acts: failed logins, because trying again could open a browser each time, and missing permissions. A cluster that restarts can refuse everyone for a moment, so a refusal after a working connection is retried a few times first.

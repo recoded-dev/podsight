@@ -53,6 +53,11 @@ pub enum Error {
     Unauthorized,
     #[error("you are not allowed to {0}")]
     Forbidden(String),
+    #[error(
+        "this cluster does not measure CPU and memory. It needs an add-on for that, \
+         usually metrics-server."
+    )]
+    NotMeasured,
     #[error("the cluster stopped sending updates")]
     WatchFailed,
     #[error("could not start the background runtime: {0}")]

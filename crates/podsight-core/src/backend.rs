@@ -17,8 +17,8 @@ use tokio::{
 use kube::Client;
 
 use crate::{
-    Contexts, Error, LogSource, LogStream, Manifest, PodDetails, PodEvent, PodWatch, Result, Watch,
-    logs, shell_path::ShellPath, watch,
+    Contexts, Error, LogSource, LogStream, Manifest, PodDetails, PodEvent, PodUsage, PodWatch,
+    Result, Watch, logs, shell_path::ShellPath, usage, watch,
 };
 
 /// How long each step of a connection may take.
@@ -171,6 +171,25 @@ impl Backend {
             uid,
             self.list_limit(cluster),
         )
+    }
+
+    /// Follows how much CPU and memory the pods in one namespace use, or in all
+    /// of them. Not every cluster measures that.
+    pub fn watch_usage(&self, cluster: &Cluster, namespace: Option<&str>) -> Watch<PodUsage> {
+        let (client, limit) = (cluster.client.clone(), self.list_limit(cluster));
+        usage::follow(&self.runtime, client, namespace, None, limit)
+    }
+
+    /// Follows how much CPU and memory one pod uses. The list is empty while it
+    /// is not known.
+    pub fn watch_pod_usage(
+        &self,
+        cluster: &Cluster,
+        namespace: &str,
+        name: &str,
+    ) -> Watch<PodUsage> {
+        let (client, limit) = (cluster.client.clone(), self.list_limit(cluster));
+        usage::follow(&self.runtime, client, Some(namespace), Some(name), limit)
     }
 
     /// Follows what containers write, starting with the newest lines.

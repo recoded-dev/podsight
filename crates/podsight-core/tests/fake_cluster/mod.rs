@@ -40,6 +40,8 @@ struct State {
     namespaces: BTreeMap<String, String>,
     /// By namespace, and the pod they are about.
     events: Vec<(String, String, String)>,
+    /// By namespace and pod. Without it, the cluster doesn't measure.
+    usage: Option<BTreeMap<(String, String), String>>,
     /// By namespace and pod.
     logs: BTreeMap<(String, String), Log>,
     /// How many lines all logs have. Each is written a tenth of a second after
@@ -131,6 +133,18 @@ impl FakeCluster {
         });
     }
 
+    /// Says what the container `app` uses, such as `250m` and `64Mi`. Before the
+    /// first time, the cluster has no metrics API.
+    pub fn set_usage(&self, namespace: &str, pod: &str, cpu: &str, memory: &str) {
+        self.shared.change(|state| {
+            let usage = format!(
+                r#"{{"metadata":{{"name":"{pod}","namespace":"{namespace}"}},"timestamp":"2026-01-01T12:00:00Z","window":"15s","containers":[{{"name":"app","usage":{{"cpu":"{cpu}","memory":"{memory}"}}}}]}}"#
+            );
+            let key = (namespace.to_owned(), pod.to_owned());
+            state.usage.get_or_insert_default().insert(key, usage);
+        });
+    }
+
     /// Lets the container `app` write a line. Use `pod/name` for another one.
     /// It starts again if it had stopped.
     pub fn write_log(&self, namespace: &str, pod: &str, line: &str) {
@@ -215,6 +229,40 @@ impl FakeCluster {
 }
 
 impl State {
+    /// `rest` is `pods`, `namespaces/shop/pods` or `namespaces/shop/pods/web`.
+    fn answer_usage(&self, rest: &str) -> (&'static str, String) {
+        let Some(usage) = &self.usage else {
+            return ("404 Not Found", "404 page not found".to_owned());
+        };
+        let parts: Vec<_> = rest.split('/').collect();
+        let (namespace, pod) = match parts[..] {
+            [_, namespace, _, pod] => (Some(namespace), Some(pod)),
+            [_, namespace, _] => (Some(namespace), None),
+            _ => (None, None),
+        };
+        let found = usage.iter().filter(|((in_namespace, name), _)| {
+            namespace.is_none_or(|namespace| namespace == in_namespace)
+                && pod.is_none_or(|pod| pod == name)
+        });
+        let found: Vec<_> = found.map(|(_, usage)| usage.clone()).collect();
+        match (pod, found.first()) {
+            (Some(_), Some(usage)) => ("200 OK", usage.clone()),
+            (Some(pod), None) => (
+                "404 Not Found",
+                format!(
+                    r#"{{"kind":"Status","apiVersion":"v1","status":"Failure","message":"podmetrics.metrics.k8s.io \"{pod}\" not found","reason":"NotFound","code":404}}"#
+                ),
+            ),
+            (None, _) => (
+                "200 OK",
+                format!(
+                    r#"{{"kind":"PodMetricsList","apiVersion":"metrics.k8s.io/v1beta1","metadata":{{}},"items":[{}]}}"#,
+                    found.join(",")
+                ),
+            ),
+        }
+    }
+
     fn log(&mut self, namespace: &str, pod: &str) -> &mut Log {
         let key = (namespace.to_owned(), pod.to_owned());
         self.logs.entry(key).or_default()
@@ -303,6 +351,11 @@ impl Shared {
             drop(state);
             let body = r#"{"major":"1","minor":"37","gitVersion":"v1.37.0-fake","gitCommit":"","gitTreeState":"","buildDate":"","goVersion":"","compiler":"","platform":""}"#;
             return respond(&mut stream, "200 OK", body);
+        }
+        if let Some(rest) = path.strip_prefix("/apis/metrics.k8s.io/v1beta1/") {
+            let (status, body) = state.answer_usage(rest);
+            drop(state);
+            return respond(&mut stream, status, &body);
         }
         let log_of = resource
             .and_then(|resource| resource.strip_prefix("pods/"))

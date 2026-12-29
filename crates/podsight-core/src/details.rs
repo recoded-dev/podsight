@@ -7,6 +7,7 @@ use k8s_openapi::api::core::v1::{
 use crate::{
     Health, PodRow,
     pods::{exit_reason, system_time, waiting_reason},
+    usage::quantity,
 };
 
 /// What the detail panel shows about one pod.
@@ -34,12 +35,23 @@ pub struct Container {
     pub image: String,
     /// As written in the pod, such as `512Mi`.
     pub memory_limit: Option<String>,
+    /// The most it may use.
+    pub limits: Limits,
     pub role: ContainerRole,
     pub state: ContainerState,
     pub is_ready: bool,
     pub restarts: u32,
     /// How it stopped the last time, if it was started again since.
     pub last_exit: Option<Exit>,
+}
+
+/// What a container may use at most. Without a limit, that is all of the node.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Limits {
+    /// In cores.
+    pub cpu: Option<f64>,
+    /// In bytes.
+    pub memory: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,14 +162,18 @@ impl Container {
         let status = status.unwrap_or_default();
         let state = status.state.unwrap_or_default();
         let last = status.last_state.and_then(|state| state.terminated);
+        let limit = |of: &str| {
+            let limits = spec.resources.as_ref()?.limits.as_ref()?;
+            limits.get(of).map(|limit| limit.0.clone())
+        };
         Self {
             name: spec.name.clone(),
             image: spec.image.clone().unwrap_or_default(),
-            memory_limit: spec
-                .resources
-                .as_ref()
-                .and_then(|resources| resources.limits.as_ref()?.get("memory"))
-                .map(|limit| limit.0.clone()),
+            limits: Limits {
+                cpu: limit("cpu").and_then(|limit| quantity(&limit)),
+                memory: limit("memory").and_then(|limit| quantity(&limit)),
+            },
+            memory_limit: limit("memory"),
             role,
             state: if let Some(exit) = &state.terminated {
                 ContainerState::Stopped(Exit::new(exit))
