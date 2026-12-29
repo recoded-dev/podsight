@@ -19,7 +19,21 @@ fn start() -> FakeCluster {
         false,
         &[("Name", "string"), ("Version", "string"), ("Age", "string")],
     );
-    server.put("nodes", "", "worker", r#""worker","v1.37.0","5h""#);
+    let ready = r#""status":{"conditions":[{"type":"Ready","status":"True"}]}"#;
+    server.put_object(
+        "nodes",
+        "",
+        "worker",
+        r#""worker","v1.37.0","5h""#,
+        "",
+        ready,
+    );
+    let columns = [
+        ("Name", "string"),
+        ("Ready", "string"),
+        ("Up-to-date", "integer"),
+    ];
+    server.add_kind("apps/v1", "deployments", "Deployment", true, &columns);
     server.add_kind(
         "example.com/v1",
         "widgets",
@@ -92,9 +106,9 @@ async fn every_kind_of_the_cluster_has_a_page(cx: &mut TestAppContext) {
 
     click_label(cx, window, "Nodes");
     wait_for_label(cx, window, "status", "Live");
-    assert!(row(cx, window, 0).starts_with("worker, v1.37.0, "));
+    assert!(row(cx, window, 1).starts_with("worker, Ready, v1.37.0, "));
     assert_eq!(label(cx, window, "namespace"), "", "a node is not in one");
-    assert_eq!(label(cx, window, "group-by"), "");
+    assert_eq!(label(cx, window, "group-by"), "Group by: Health");
 
     // Kinds that someone added are sorted by who made them.
     click_label(cx, window, "example.com");
@@ -184,7 +198,7 @@ async fn reconnecting_goes_back_to_the_same_page(cx: &mut TestAppContext) {
     server.allow_all();
     click(cx, window, "reconnect");
     wait_for_label(cx, window, "count", "1");
-    assert!(row(cx, window, 0).starts_with("worker, "));
+    assert!(row(cx, window, 1).starts_with("worker, "));
 }
 
 #[gpui_kit::test]
@@ -262,4 +276,32 @@ async fn values_of_secrets_are_hidden(cx: &mut TestAppContext) {
     click(cx, window, "yaml-values");
     wait_for_label(cx, window, "yaml-values", "Hide values");
     assert!(copy_yaml(cx, window).contains("aHVudGVyMg"));
+}
+
+#[gpui_kit::test]
+async fn deployments_that_need_attention_come_first(cx: &mut TestAppContext) {
+    let server = start();
+    let put = |name: &str, ready: u8, progressing: &str| {
+        let cells = format!(r#""{name}","{ready}/3",3"#);
+        let rest = format!(
+            r#""spec":{{"replicas":3}},"status":{{"replicas":3,"updatedReplicas":3,"readyReplicas":{ready},"conditions":[{{"type":"Progressing","status":"{progressing}"}}]}}"#
+        );
+        server.put_object("deployments", "shop", name, &cells, "", &rest);
+    };
+    put("api", 3, "True");
+    put("web", 2, "False");
+    let window = open_cluster(cx, &server).await;
+    click_label(cx, window, "Deployments");
+    wait_for_label(cx, window, "count", "2");
+    assert_eq!(row(cx, window, 0), "Needs attention, 1");
+    assert!(row(cx, window, 1).starts_with("web, shop, Partly ready, 2/3"));
+    assert_eq!(row(cx, window, 2), "Healthy, 1");
+
+    click(cx, window, ("row", 1_usize));
+    wait_for_label(cx, window, "details-status", "Partly ready");
+    assert!(label(cx, window, "explanation").starts_with("1 of 3 pods is not ready. "));
+    assert_eq!(row(cx, window, 1), "web, Partly ready");
+    put("web", 3, "True");
+    wait_for_label(cx, window, "details-status", "Ready");
+    assert_eq!(label(cx, window, "explanation"), "");
 }

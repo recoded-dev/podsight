@@ -204,7 +204,7 @@ pub(crate) fn resource(
     limit: Duration,
 ) -> Watch<ResourceDetails> {
     let path = DynamicObject::url_path(&about.kind.api(), about.namespace());
-    let selector = about.selector();
+    let (kind, selector) = (about.kind.clone(), about.selector());
     follow(
         runtime,
         about.action(),
@@ -214,7 +214,7 @@ pub(crate) fn resource(
             table::follow(client.clone(), path.clone(), selector, true).boxed()
         },
         table_key,
-        ResourceDetails::new,
+        move |row| ResourceDetails::new(row, &kind),
     )
 }
 
@@ -303,13 +303,15 @@ pub(crate) fn resources(
         None => format!("list {title}"),
     };
     let path = DynamicObject::url_path(&kind.api(), namespace);
+    let (kind, with_objects) = (kind.clone(), kind.has_health());
     follow(
         runtime,
         action,
         limit,
-        move || table::follow(client.clone(), path.clone(), None, false).boxed(),
+        // Whole objects are much larger, so only when we need them.
+        move || table::follow(client.clone(), path.clone(), None, with_objects).boxed(),
         table_key,
-        ResourceRow::new,
+        move |row| ResourceRow::new(row, &kind),
     )
 }
 

@@ -9,7 +9,7 @@ use podsight_core::Explanation;
 
 use crate::text::{line_icon, text};
 
-/// What is wrong with a pod and what to do about it. `show_logs` opens the logs
+/// What is wrong and what to do about it. `show_logs` opens the logs
 /// that the explanation is about, if it is about any.
 pub fn explanation_box<F>(
     explanation: &Explanation,

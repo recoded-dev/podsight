@@ -750,7 +750,9 @@ impl Shared {
             _ if let Some((place, _)) = other => {
                 // A list of whole objects can be large, and hold Secrets.
                 let is_one = query.contains("metadata.name");
-                assert!(form == Form::Table || is_one, "a list of objects");
+                let is_right =
+                    is_one || ["deployments", "nodes"].contains(&&*state.kinds[place].plural);
+                assert!(form == Form::Table || is_right, "a list of objects");
                 Kind::Other(place)
             }
             "/api/v1/namespaces" => Kind::Namespace,

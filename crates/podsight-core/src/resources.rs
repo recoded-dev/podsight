@@ -8,17 +8,19 @@ use std::{
 use k8s_openapi::{apimachinery::pkg::apis::meta::v1::Time, serde_json::Value};
 
 use crate::{
-    TableColumn,
+    Health, ResourceKind, Status, TableColumn,
     pods::{age, system_time},
     table::TableRow,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResourceRow {
     pub name: String,
     /// Empty for resources that are not in a namespace.
     pub namespace: String,
     pub created: Option<SystemTime>,
+    /// Only for kinds that have a health.
+    pub status: Option<Status>,
     /// What the cells are about. Shared by all rows of a list.
     pub columns: Arc<[TableColumn]>,
     pub cells: Vec<Cell>,
@@ -50,12 +52,13 @@ impl Cell {
 }
 
 impl ResourceRow {
-    pub(crate) fn new(row: &TableRow) -> Self {
+    pub(crate) fn new(row: &TableRow, kind: &ResourceKind) -> Self {
         let now = SystemTime::now();
         Self {
             name: row.metadata("name").unwrap_or_default().to_owned(),
             namespace: row.metadata("namespace").unwrap_or_default().to_owned(),
             created: row.metadata("creationTimestamp").and_then(time),
+            status: Status::of(kind, &row.object),
             cells: row
                 .cells
                 .iter()
@@ -64,6 +67,10 @@ impl ResourceRow {
                 .collect(),
             columns: row.columns.clone(),
         }
+    }
+
+    pub fn health(&self, now: SystemTime) -> Option<Health> {
+        Some(self.status.as_ref()?.health(now))
     }
 
     /// Short enough for a table.
@@ -138,7 +145,7 @@ mod tests {
             &[("External-IP", "<none>".into()), ("Data", 3.into())],
             object,
         );
-        let row = ResourceRow::new(&row);
+        let row = ResourceRow::new(&row, &ResourceKind::new("", "v1", "things", "Thing", true));
         assert_eq!((&*row.namespace, &*row.name), ("shop", "web"));
         let cells: Vec<_> = row
             .cells

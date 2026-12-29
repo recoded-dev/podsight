@@ -50,7 +50,15 @@ impl Item {
     pub fn health(&self, now: SystemTime) -> Option<Health> {
         match self {
             Self::Pod(pod) => Some(pod.health(now)),
-            Self::Other(_) => None,
+            Self::Other(row) => row.health(now),
+        }
+    }
+
+    /// In a few words. Empty if its kind has no health.
+    pub fn status(&self) -> &str {
+        match self {
+            Self::Pod(pod) => &pod.status,
+            Self::Other(row) => row.status.as_ref().map_or("", |status| &status.text),
         }
     }
 
@@ -150,6 +158,8 @@ impl Columns {
             .iter()
             .enumerate()
             .filter(|(_, column)| !column.is_extra)
+            // Ours says more.
+            .filter(|(_, column)| !(kind.has_health() && column.name == "Status"))
             .map(|(index, column)| {
                 // Looking at a few is enough for a first guess.
                 let longest = rows.iter().take(200).filter_map(|row| row.cell(index));
@@ -194,11 +204,16 @@ impl Columns {
         }
         let mut all = vec![ListColumn::new(Field::Name, "Name", 180.)];
         all.extend(kind.is_namespaced.then_some(namespace));
+        let mut compact = vec![Field::Name];
+        if kind.has_health() {
+            all.push(ListColumn::new(Field::Status, "Status", 180.));
+            compact.push(Field::Status);
+        }
         all.extend(cells);
         all.push(ListColumn::new(Field::Age, "Age", 65.));
         Self {
             all,
-            compact: vec![Field::Name],
+            compact,
             fill: Field::Name,
             order: None,
         }

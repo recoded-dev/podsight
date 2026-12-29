@@ -2,7 +2,7 @@
 
 use k8s_openapi::serde_json::Value;
 
-use crate::{ResourceRow, manifest::LAST_APPLIED, table::TableRow};
+use crate::{ResourceKind, ResourceRow, manifest::LAST_APPLIED, table::TableRow};
 
 /// Longer values are for the YAML.
 const LONGEST: usize = 300;
@@ -33,7 +33,7 @@ pub struct Condition {
 }
 
 impl ResourceDetails {
-    pub(crate) fn new(row: &TableRow) -> Self {
+    pub(crate) fn new(row: &TableRow, kind: &ResourceKind) -> Self {
         let object = &row.object;
         let owners = object.pointer("/metadata/ownerReferences");
         let owners = owners.and_then(Value::as_array);
@@ -42,7 +42,7 @@ impl ResourceDetails {
             is_controller == Some(true)
         });
         Self {
-            row: ResourceRow::new(row),
+            row: ResourceRow::new(row, kind),
             uid: row.metadata("uid").unwrap_or_default().to_owned(),
             owner: owner.and_then(|owner| {
                 Some(format!("{} {}", text(owner, "kind")?, text(owner, "name")?))
@@ -109,6 +109,10 @@ mod tests {
     use super::*;
     use crate::table;
 
+    fn kind() -> ResourceKind {
+        ResourceKind::new("example.com", "v1", "gears", "Gear", true)
+    }
+
     #[test]
     fn an_unknown_kind_has_details() {
         let object = json!({
@@ -127,7 +131,7 @@ mod tests {
                 { "type": "Oiled", "status": "Unknown" },
             ] },
         });
-        let details = ResourceDetails::new(&table::row(&[("Size", 3.into())], object));
+        let details = ResourceDetails::new(&table::row(&[("Size", 3.into())], object), &kind());
         assert_eq!(details.owner.as_deref(), Some("Machine big"));
         let label = |name: &str, value: &str| (name.to_owned(), value.to_owned());
         assert_eq!(details.labels, [label("a", "1"), label("b", "2")]);
@@ -153,7 +157,7 @@ mod tests {
             "metadata": { "name": "login" },
             "data": { "password": "aHVudGVyMg==" },
         });
-        let details = ResourceDetails::new(&table::row(&[("Data", 1.into())], object));
+        let details = ResourceDetails::new(&table::row(&[("Data", 1.into())], object), &kind());
         assert!(!format!("{details:?}").contains("aHVudGVyMg"));
     }
 }

@@ -16,8 +16,8 @@ use gpui_kit::{
     prelude::*,
 };
 use podsight_core::{
-    Backend, Cluster, PodDetails, PodEvent, PodUsage, ResourceDetails, ResourceKind, ResourceRef,
-    Watch, WatchState, WatchedList, newest_first,
+    Backend, Cluster, Health, PodDetails, PodEvent, PodUsage, ResourceDetails, ResourceKind,
+    ResourceRef, Watch, WatchState, WatchedList, newest_first,
 };
 
 use crate::{
@@ -206,7 +206,10 @@ impl DetailsView {
     pub fn needs_attention(&self) -> bool {
         let needs_attention = match &self.details {
             Some(Details::Pod(pod)) => pod.row.needs_attention(SystemTime::now()),
-            Some(Details::Other(_)) | None => false,
+            Some(Details::Other(other)) => {
+                other.row.health(SystemTime::now()) == Some(Health::NeedsAttention)
+            }
+            None => false,
         };
         !self.is_deleted && needs_attention
     }

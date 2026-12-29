@@ -7,7 +7,7 @@ use kube::{
     discovery::{self, ApiGroup, Discovery, Scope, verbs},
 };
 
-use crate::Result;
+use crate::{Result, status::WITH_HEALTH};
 
 /// The groups that are part of Kubernetes. Everything else was added to the
 /// cluster by someone.
@@ -115,6 +115,11 @@ impl ResourceKind {
     /// Whether someone added it to the cluster.
     pub fn is_custom(&self) -> bool {
         !BUILT_IN.contains(&self.group.as_str())
+    }
+
+    /// Whether its resources can need attention, as far as PodSight knows.
+    pub fn has_health(&self) -> bool {
+        *self == Self::pod() || WITH_HEALTH.contains(&&*self.key())
     }
 
     pub(crate) fn api(&self) -> ApiResource {

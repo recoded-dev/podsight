@@ -18,7 +18,7 @@ use crate::{
     amount,
     details_view::{DetailsView, Page},
     explanation_box::explanation_box,
-    overview::{fact, section},
+    overview::{fact, section, status_fact},
     status::status_label,
     text::{line_icon, text, upper},
 };
@@ -86,15 +86,7 @@ impl DetailsView {
                 div()
                     .v_flex()
                     .gap_1()
-                    .child(fact(
-                        "Status",
-                        div()
-                            .id("details-status")
-                            .test_support()
-                            .aria_label(pod.status.clone())
-                            .child(status_label(pod.health(now), pod.status.clone(), cx)),
-                        cx,
-                    ))
+                    .child(status_fact(pod.health(now), &pod.status, cx))
                     .children(self.usage_facts(details).into_iter().map(|(name, value)| {
                         let value = div()
                             .id(SharedString::from(format!(

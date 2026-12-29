@@ -37,7 +37,7 @@ Finish milestones in order. Each ends in something usable.
 
 ## M3: Everything else, read-only
 
-- [ ] Deployments, StatefulSets, DaemonSets, Jobs, CronJobs
+- [x] Deployments, StatefulSets, DaemonSets, Jobs, CronJobs
 - [ ] Services, Ingresses, ConfigMaps, Secrets (masked), Nodes
 - [ ] Namespace overview: how much is in each one and how much needs attention, leading to its pods
 - [x] Custom resources through API discovery

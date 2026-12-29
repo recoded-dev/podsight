@@ -1,23 +1,11 @@
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use k8s_openapi::{
     api::core::v1::{ContainerState, ContainerStateTerminated, ContainerStatus, Pod, PodStatus},
     apimachinery::pkg::apis::meta::v1::Time,
 };
 
-/// How long a pod may take to start, stop or recover before that is a problem.
-/// Without it, every normal deploy would briefly show up as one.
-const PATIENCE: Duration = Duration::from_secs(60);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Health {
-    /// The pod is failing, or takes too long to start or stop.
-    NeedsAttention,
-    /// Starting or stopping, and still within the normal time.
-    Changing,
-    /// Running, or finished without an error.
-    Healthy,
-}
+use crate::{Health, health::State};
 
 /// What the pod list shows about one pod.
 ///
@@ -33,22 +21,7 @@ pub struct PodRow {
     pub created: Option<SystemTime>,
     /// Missing until the pod is assigned to a node.
     pub node: Option<String>,
-    condition: Condition,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Condition {
-    Fine,
-    Failing,
-    /// Starting or stopping, which is only a problem when it takes long.
-    Changing {
-        since: SystemTime,
-    },
-    /// Running again after a crash. Counts as a problem until it has kept
-    /// running for a while, so a crashing pod doesn't jump between groups.
-    Recovering {
-        since: SystemTime,
-    },
+    state: State,
 }
 
 impl PodRow {
@@ -58,7 +31,7 @@ impl PodRow {
         Self {
             name: pod.metadata.name.clone().unwrap_or_default(),
             namespace: pod.metadata.namespace.clone().unwrap_or_default(),
-            condition: condition(pod, &status, &reason),
+            state: state(pod, &status, &reason),
             status: reason,
             restarts,
             created: pod.metadata.creation_timestamp.as_ref().map(system_time),
@@ -68,15 +41,7 @@ impl PodRow {
 
     /// Time alone can change the answer, so ask again now and then.
     pub fn health(&self, now: SystemTime) -> Health {
-        let elapsed = |since| now.duration_since(since).unwrap_or_default();
-        match self.condition {
-            Condition::Changing { since } if elapsed(since) <= PATIENCE => Health::Changing,
-            Condition::Recovering { since } if elapsed(since) > PATIENCE => Health::Healthy,
-            Condition::Fine => Health::Healthy,
-            Condition::Failing | Condition::Changing { .. } | Condition::Recovering { .. } => {
-                Health::NeedsAttention
-            }
-        }
+        self.state.health(now)
     }
 
     pub fn needs_attention(&self, now: SystemTime) -> bool {
@@ -177,19 +142,19 @@ fn summarize(pod: &Pod, status: &PodStatus) -> (String, u32) {
     (reason, u32::try_from(restarts).unwrap_or_default())
 }
 
-fn condition(pod: &Pod, status: &PodStatus, reason: &str) -> Condition {
+fn state(pod: &Pod, status: &PodStatus, reason: &str) -> State {
     let created = pod.metadata.creation_timestamp.as_ref().map(system_time);
-    let changing = |since: Option<SystemTime>| Condition::Changing {
+    let changing = |since: Option<SystemTime>| State::Changing {
         since: since.unwrap_or(SystemTime::UNIX_EPOCH),
     };
 
     match status.phase.as_deref() {
-        Some("Succeeded") => return Condition::Fine,
-        Some("Failed") => return Condition::Failing,
+        Some("Succeeded") => return State::Fine,
+        Some("Failed") => return State::Failing,
         _ => {}
     }
     if reason == "Unknown" {
-        return Condition::Failing;
+        return State::Failing;
     }
     // Set to the moment the pod should be gone, so after its grace period.
     if let Some(deadline) = &pod.metadata.deletion_timestamp {
@@ -209,7 +174,7 @@ fn condition(pod: &Pod, status: &PodStatus, reason: &str) -> Condition {
         cannot_start || state.terminated.as_ref().is_some_and(|t| t.exit_code != 0)
     };
     if containers().any(is_failing) {
-        return Condition::Failing;
+        return State::Failing;
     }
 
     let restarted_after_crash = |container: &ContainerStatus| {
@@ -240,8 +205,8 @@ fn condition(pod: &Pod, status: &PodStatus, reason: &str) -> Condition {
         return changing(since.or(created));
     }
     match containers().filter_map(restarted_after_crash).max() {
-        Some(since) => Condition::Recovering { since },
-        None => Condition::Fine,
+        Some(since) => State::Recovering { since },
+        None => State::Fine,
     }
 }
 
@@ -283,6 +248,8 @@ pub(crate) fn system_time(time: &Time) -> SystemTime {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use k8s_openapi::serde_json::{self, Value, json};
 
     use super::*;

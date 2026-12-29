@@ -94,9 +94,7 @@ fn compare(a: &Shown, b: &Shown, (field, direction): Sort) -> Ordering {
     let ascending = match field {
         Field::Name => a.name().cmp(b.name()),
         Field::Namespace => a.namespace().cmp(b.namespace()),
-        Field::Status => pod_a
-            .map(|pod| &pod.status)
-            .cmp(&pod_b.map(|pod| &pod.status)),
+        Field::Status => a.status().cmp(b.status()),
         Field::Restarts => pod_a
             .map(|pod| pod.restarts)
             .cmp(&pod_b.map(|pod| pod.restarts)),
@@ -233,10 +231,10 @@ pub struct ResourceTable {
 
 impl ResourceTable {
     pub fn new(kind: ResourceKind) -> Self {
-        let is_pods = kind == ResourceKind::pod();
+        let has_health = kind.has_health();
         Self {
             items: Vec::new(),
-            columns: if is_pods {
+            columns: if kind == ResourceKind::pod() {
                 Columns::of_pods()
             } else {
                 Columns::of(&kind, &[], &[])
@@ -246,7 +244,7 @@ impl ResourceTable {
             usages: Usages::new(),
             usage_problem: None,
             rows: Vec::new(),
-            grouping: if is_pods {
+            grouping: if has_health {
                 Grouping::Health
             } else {
                 Grouping::None
@@ -414,7 +412,7 @@ impl ResourceTable {
         match field {
             Field::Name => item.name().to_owned(),
             Field::Namespace => item.namespace().to_owned(),
-            Field::Status => of_pod(|pod| pod.status.clone()).unwrap_or_default(),
+            Field::Status => item.status().to_owned(),
             Field::Restarts => of_pod(|pod| pod.restarts.to_string()).unwrap_or_default(),
             Field::Cpu => usage(|usage| amount::cores(usage.cpu)),
             Field::Memory => usage(|usage| amount::memory(usage.memory)),

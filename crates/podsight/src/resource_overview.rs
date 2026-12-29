@@ -9,10 +9,11 @@ use gpui_kit::{
     div,
     prelude::*,
 };
-use podsight_core::{Condition, ResourceDetails};
+use podsight_core::{Cell, Condition, ResourceDetails};
 
 use crate::{
-    overview::{fact, section},
+    explanation_box::explanation_box,
+    overview::{fact, section, status_fact},
     text::{line_icon, text},
 };
 
@@ -22,9 +23,13 @@ pub fn resource_overview(
     cx: &App,
 ) -> impl IntoElement + use<> {
     let row = &details.row;
-    let cells = row.columns.iter().zip(&row.cells).map(|(column, cell)| {
+    let status = row.status.as_ref();
+    let cells = row.columns.iter().zip(&row.cells);
+    // Ours says more.
+    let cells = cells.filter(|(column, _)| status.is_none() || column.name != "Status");
+    let cells = cells.map(|(column, cell)| {
         let value = cell.text(now);
-        let value = if matches!(cell, podsight_core::Cell::Time(_)) {
+        let value = if matches!(cell, Cell::Time(_)) {
             format!("{value} ago")
         } else {
             value
@@ -41,10 +46,16 @@ pub fn resource_overview(
     div()
         .v_flex()
         .gap_5()
+        .children(
+            status
+                .and_then(|status| status.explanation(now))
+                .map(|explanation| explanation_box(explanation, |_, _, _| {}, cx)),
+        )
         .child(
             div()
                 .v_flex()
                 .gap_1()
+                .children(status.map(|status| status_fact(status.health(now), &status.text, cx)))
                 .children(facts.map(|(place, (name, value))| {
                     let value = div()
                         .id(("fact", place))
