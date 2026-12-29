@@ -3,8 +3,9 @@
 mod support;
 
 use gpui_kit::{
-    AnyWindowHandle, Modifiers, TestAppContext, px, size,
-    test::{ClickOptions, TestWindowExt},
+    AnyWindowHandle, InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
+    Point, TestAppContext, point, px, size,
+    test::{ClickOptions, TestEventExt, TestWindowExt},
 };
 use support::{
     click, contexts,
@@ -154,24 +155,146 @@ async fn details_can_move_to_a_tab_and_stay_current_there(cx: &mut TestAppContex
     wait_for_label(cx, window, "details-status", "CrashLoopBackOff");
 }
 
+/// Each step is an update of its own, as with a real mouse. So the first click
+/// has opened the panel before the second one arrives.
+fn click_at(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    position: Point<Pixels>,
+    click_count: usize,
+) {
+    let button = MouseButton::Left;
+    let modifiers = with_window(cx, window, |window, _| window.modifiers());
+    let down = MouseDownEvent {
+        button,
+        position,
+        modifiers,
+        click_count,
+        ..Default::default()
+    };
+    let up = MouseUpEvent {
+        button,
+        position,
+        modifiers,
+        click_count,
+    };
+    for event in [down.to_platform_input(), up.to_platform_input()] {
+        with_window(cx, window, |window, cx| window.dispatch_event(event, cx));
+        cx.run_until_parked();
+    }
+}
+
+#[gpui_kit::test]
+async fn a_double_click_opens_a_tab(cx: &mut TestAppContext) {
+    let (_server, window) = open_cluster(cx).await;
+    for is_right in [false, true] {
+        let position = with_window(cx, window, |window, _| {
+            let row = window.find(("row", 2_usize)).bounds();
+            let x = if is_right {
+                row.right() - px(30.)
+            } else {
+                row.left() + px(30.)
+            };
+            point(x, row.center().y)
+        });
+        click_at(cx, window, position, 1);
+        assert_eq!(label(cx, window, "details-of"), "web");
+        assert_eq!(label(cx, window, "pod-count"), "2", "next to the list");
+        if is_right {
+            let panel = with_window(cx, window, |window, _| {
+                window.find("details-of").bounds().left()
+            });
+            assert!(panel < position.x, "the panel is under the pointer");
+        }
+        click_at(cx, window, position, 2);
+        assert_eq!(label(cx, window, "tab-web"), "web");
+        assert_eq!(label(cx, window, "details-of"), "web");
+        assert_eq!(label(cx, window, "pod-count"), "", "it has the whole page");
+
+        // The next time, it goes back to the tab that is there.
+        click(cx, window, "tab-pods");
+        cx.run_until_parked();
+        assert_eq!(label(cx, window, "details-of"), "", "the panel is gone");
+    }
+}
+
+#[gpui_kit::test]
+async fn only_a_double_click_on_a_pod_opens_a_tab(cx: &mut TestAppContext) {
+    let (_server, window) = open_cluster(cx).await;
+    let center = |cx: &mut TestAppContext, row: usize| {
+        with_window(cx, window, |window, _| {
+            window.find(("row", row)).bounds().center()
+        })
+    };
+    // Two slow clicks, and a double-click on something in the panel.
+    let web = center(cx, 2);
+    click_at(cx, window, web, 1);
+    click_at(cx, window, web, 1);
+    assert_eq!(label(cx, window, "pod-count"), "2");
+    let name = with_window(cx, window, |window, _| {
+        window.find("details-of").bounds().center()
+    });
+    click_at(cx, window, name, 1);
+    click_at(cx, window, name, 2);
+    assert_eq!(label(cx, window, "pod-count"), "2");
+    // On a heading.
+    let heading = center(cx, 0);
+    click_at(cx, window, heading, 1);
+    click_at(cx, window, heading, 2);
+    assert_eq!(label(cx, window, "pod-count"), "2");
+    assert_eq!(label(cx, window, "tab-web"), "");
+}
+
+fn click_with_modifier(cx: &mut TestAppContext, window: AnyWindowHandle, row: usize) {
+    with_window(cx, window, |window, cx| {
+        let options = ClickOptions::new().with_modifiers(Modifiers::secondary_key(cx));
+        window.click_with_options(("row", row), options, cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn a_click_with_the_modifier_opens_a_tab_in_the_background(cx: &mut TestAppContext) {
+    let (server, window) = open_cluster(cx).await;
+    click_with_modifier(cx, window, 2);
+    assert_eq!(label(cx, window, "tab-web"), "web");
+    assert_eq!(label(cx, window, "pod-count"), "2", "the list stays");
+    assert_eq!(label(cx, window, "details-of"), "", "without a panel");
+    click_with_modifier(cx, window, 1);
+    assert_eq!(label(cx, window, "tab-api"), "api");
+    assert_eq!(label(cx, window, "pod-count"), "2");
+
+    // It already follows its pod, before anyone looked at it.
+    server.put_pod("shop", "web", CRASHING);
+    wait_for_label(cx, window, "tab-web", "web, needs attention");
+    click(cx, window, "tab-web");
+    wait_for_label(cx, window, "details-status", "CrashLoopBackOff");
+}
+
+/// The first tab moves the rows down, so the second click is on another row.
+#[gpui_kit::test]
+async fn a_double_click_with_the_modifier_opens_one_tab(cx: &mut TestAppContext) {
+    let (_server, window) = open_cluster(cx).await;
+    let held = cx.update(|cx| Modifiers::secondary_key(cx));
+    let position = with_window(cx, window, |window, cx| {
+        window.change_modifiers(held, cx);
+        window.find(("row", 2_usize)).bounds().center()
+    });
+    click_at(cx, window, position, 1);
+    assert_eq!(label(cx, window, "tab-web"), "web");
+    click_at(cx, window, position, 2);
+    assert_eq!(label(cx, window, "tab-api"), "");
+    assert_eq!(label(cx, window, "pod-count"), "2");
+}
+
 #[gpui_kit::test]
 async fn a_pod_never_has_two_tabs(cx: &mut TestAppContext) {
     let (_server, window) = open_cluster(cx).await;
-    let click_with_modifier = |cx: &mut TestAppContext, row: usize| {
-        with_window(cx, window, |window, cx| {
-            let options = ClickOptions::new().with_modifiers(Modifiers::secondary_key(cx));
-            window.click_with_options(("row", row), options, cx);
-        });
-        cx.run_until_parked();
-    };
-    click_with_modifier(cx, 2);
-    assert_eq!(label(cx, window, "details-of"), "web");
-    click(cx, window, "tab-pods");
-    click_with_modifier(cx, 1);
-    assert_eq!(label(cx, window, "details-of"), "api");
+    click_with_modifier(cx, window, 2);
+    click_with_modifier(cx, window, 1);
+    click_with_modifier(cx, window, 2);
 
     // Both ways to open it lead to the tab that is there.
-    click(cx, window, "tab-pods");
     click(cx, window, ("row", 2_usize));
     cx.run_until_parked();
     click(cx, window, "open-in-tab");

@@ -2,8 +2,8 @@ use std::{collections::BTreeMap, rc::Rc, time::Duration};
 
 use gpui_kit::{
     Anchor, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeyBinding, MouseDownEvent, ParentElement, Pixels, Render, Role, SharedString, Styled,
-    Subscription, Task, Window, actions,
+    KeyBinding, MouseButton, MouseDownEvent, ParentElement, Pixels, Render, Role, SharedString,
+    Styled, Subscription, Task, Window, actions,
     base::TestSupportExt,
     canvas,
     component::{
@@ -95,6 +95,9 @@ pub struct ClusterView {
     has_resized_columns: bool,
     /// The pod in the panel next to the list.
     details: Option<Details>,
+    /// The pod that the last press of the mouse was on. Pressing again right
+    /// after it is a double-click.
+    clicked: Option<Clicked>,
     /// Remembers the panel's width while it is closed.
     panels: Entity<ResizableState>,
     /// Details that have the whole page. They stay current in the background.
@@ -206,6 +209,7 @@ impl ClusterView {
                 } else {
                     this.open(&clicked.pod, window, cx);
                 }
+                this.clicked = Some(clicked.clone());
             }),
             cx.subscribe(&table, |this, _, _: &Sorted, cx| {
                 this.update_table(cx, |_| {});
@@ -231,6 +235,7 @@ impl ClusterView {
             table,
             has_resized_columns: false,
             details: None,
+            clicked: None,
             panels: cx.new(|_| ResizableState::default()),
             tabs: Vec::new(),
             front: None,
@@ -439,15 +444,33 @@ impl ClusterView {
 
     /// Notices a press before the table does. An element can't do this with
     /// its own listener, because the dividers keep the pointer for themselves.
+    ///
+    /// The table can't notice a double-click either: the first click opens the
+    /// panel, often right under the pointer, so the second one misses the row.
+    /// And the first tab moves the rows down, to make room for the tab bar.
     fn press_listener(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let this = cx.weak_entity();
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
-                    if phase.capture() && bounds.contains(&event.position) {
-                        this.update(cx, |this, cx| this.hold_column_widths(cx)).ok();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if !phase.capture() {
+                        return;
                     }
+                    this.update(cx, |this, cx| {
+                        if event.button != MouseButton::Left || event.click_count == 1 {
+                            this.clicked = None;
+                        }
+                        if let Some(clicked) = &this.clicked {
+                            cx.stop_propagation();
+                            if !clicked.in_tab {
+                                this.move_to_tab(window, cx);
+                            }
+                        } else if bounds.contains(&event.position) {
+                            this.hold_column_widths(cx);
+                        }
+                    })
+                    .ok();
                 });
             },
         )
@@ -511,13 +534,12 @@ impl ClusterView {
         self.show_tab(Some(place), window, cx);
     }
 
+    /// The page on screen stays in front, so the user can open several pods.
     fn open_in_tab(&mut self, pod: &PodRow, window: &mut Window, cx: &mut Context<Self>) {
-        let place = self.tab_of(&pod.namespace, &pod.name, cx);
-        let place = place.unwrap_or_else(|| {
+        if self.tab_of(&pod.namespace, &pod.name, cx).is_none() {
             self.tabs.push(self.details_of(pod, window, cx));
-            self.tabs.len() - 1
-        });
-        self.show_tab(Some(place), window, cx);
+            cx.notify();
+        }
     }
 
     fn tab_of(&self, namespace: &str, name: &str, cx: &App) -> Option<usize> {
@@ -529,6 +551,7 @@ impl ClusterView {
 
     fn show_tab(&mut self, place: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.front = place.filter(|place| *place < self.tabs.len());
+        self.clicked = None;
         if let Some(place) = self.front {
             self.tabs[place].view.update(cx, PodView::become_tab);
         }

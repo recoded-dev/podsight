@@ -197,9 +197,11 @@ pub struct Sorted;
 impl EventEmitter<Sorted> for TableState<PodTable> {}
 
 /// The user clicked a pod.
+#[derive(Clone)]
 pub struct Clicked {
     pub pod: Arc<PodRow>,
-    /// With ⌘ on macOS, or Ctrl elsewhere.
+    /// With ⌘ on macOS, or Ctrl elsewhere. As in a browser, the list stays in
+    /// front.
     pub in_tab: bool,
 }
 
