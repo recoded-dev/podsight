@@ -1,4 +1,4 @@
-use gpui_kit::{AppContext, TaskExt, WindowOptions, component::TitleBar, px, size};
+use gpui_kit::{AppContext, QuitMode, TaskExt, WindowOptions, component::TitleBar, px, size};
 use podsight::Workspaces;
 use podsight_core::{Backend, Contexts};
 use tracing_subscriber::EnvFilter;
@@ -14,6 +14,9 @@ fn main() -> Result<(), podsight_core::Error> {
     let contexts = Contexts::load();
 
     gpui_kit::application()
+        // On macOS, apps keep running without a window by default, but
+        // PodSight has no way to open a new one.
+        .with_quit_mode(QuitMode::LastWindowClosed)
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);

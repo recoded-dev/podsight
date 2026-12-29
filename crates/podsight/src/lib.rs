@@ -2,9 +2,11 @@
 
 mod cluster_picker;
 mod cluster_view;
+mod menu;
 mod namespace_list;
 mod pod_table;
 mod workspace;
 mod workspaces;
 
-pub use workspaces::{Workspaces, init};
+pub use menu::init;
+pub use workspaces::Workspaces;

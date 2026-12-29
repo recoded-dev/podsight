@@ -1,8 +1,8 @@
 use std::{collections::HashMap, rc::Rc};
 
 use gpui_kit::{
-    Action, App, AppContext, Context, Entity, FocusHandle, IntoElement, KeyBinding, ParentElement,
-    Render, Role, SharedString, Styled, Subscription, Window, actions,
+    Action, App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Render,
+    Role, SharedString, Styled, Subscription, Window, actions,
     component::{
         ActiveTheme, Icon, IconName, Placement, Selectable, StyledExt, TitleBar,
         badge::Badge,
@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 use podsight_core::{Backend, Contexts, Result};
 
-use crate::workspace::Workspace;
+use crate::{menu::bind, workspace::Workspace};
 
 actions!(podsight, [NewWorkspace, CloseWorkspace]);
 
@@ -24,18 +24,15 @@ actions!(podsight, [NewWorkspace, CloseWorkspace]);
 #[action(namespace = podsight, no_json)]
 struct ShowWorkspace(usize);
 
-/// Sets up the keyboard shortcuts.
-pub fn init(cx: &mut App) {
-    let mut bind = |key: &str, action: Box<dyn Action>| {
-        // `secondary` is ⌘ on macOS and Ctrl elsewhere.
-        let keys = format!("secondary-{key}");
-        let binding = KeyBinding::load(&keys, action, None, false, None, cx);
-        cx.bind_keys([binding.expect("a valid shortcut")]);
-    };
-    bind("t", Box::new(NewWorkspace));
-    bind("w", Box::new(CloseWorkspace));
+pub fn bind_keys(cx: &mut App) {
+    bind(cx, "secondary-t", NewWorkspace);
+    bind(cx, "secondary-w", CloseWorkspace);
     for number in 1..=9 {
-        bind(&number.to_string(), Box::new(ShowWorkspace(number - 1)));
+        bind(
+            cx,
+            &format!("secondary-{number}"),
+            ShowWorkspace(number - 1),
+        );
     }
 }
 

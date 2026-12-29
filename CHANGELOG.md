@@ -15,6 +15,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com) and [Semanti
 - Cancel a connection attempt. PodSight also gives up by itself, and says why, when a cluster doesn't answer within 15 seconds or signing in takes longer than 2 minutes.
 - On macOS, login commands such as `aws` are found when PodSight is opened from Finder. If one is missing, PodSight names it.
 
+### Fixed
+
+- ⌘Q quits PodSight (Ctrl+Q on Windows and Linux), and so does closing its window. On macOS there is now a menu bar.
+
 ### Security
 
 - Error messages no longer quote a login command's output or lines from your kubeconfig, which could contain tokens.
