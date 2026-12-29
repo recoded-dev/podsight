@@ -17,7 +17,7 @@ use podsight_core::{Backend, Contexts, Result};
 
 use crate::{menu::bind, workspace::Workspace};
 
-actions!(podsight, [NewWorkspace, CloseWorkspace]);
+actions!(podsight, [NewWorkspace, Close]);
 
 /// Shows the workspace at this place in the strip, counting from zero.
 #[derive(Action, Clone, PartialEq)]
@@ -26,7 +26,7 @@ struct ShowWorkspace(usize);
 
 pub fn bind_keys(cx: &mut App) {
     bind(cx, "secondary-t", NewWorkspace);
-    bind(cx, "secondary-w", CloseWorkspace);
+    bind(cx, "secondary-w", Close);
     for number in 1..=9 {
         bind(
             cx,
@@ -250,8 +250,13 @@ impl Render for Workspaces {
         div()
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NewWorkspace, window, cx| this.add(window, cx)))
-            .on_action(cx.listener(|this, _: &CloseWorkspace, window, cx| {
-                this.close(this.open[this.current].id, window, cx);
+            .on_action(cx.listener(|this, _: &Close, window, cx| {
+                // A tab inside the workspace goes first, wherever the focus is.
+                let current = &this.open[this.current];
+                let (id, view) = (current.id, current.view.clone());
+                if !view.update(cx, |view, cx| view.close_tab(window, cx)) {
+                    this.close(id, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, ShowWorkspace(place), window, cx| {
                 this.show(*place, window, cx);

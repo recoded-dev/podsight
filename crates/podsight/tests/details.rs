@@ -2,7 +2,10 @@
 
 mod support;
 
-use gpui_kit::{AnyWindowHandle, TestAppContext, px, size, test::TestWindowExt};
+use gpui_kit::{
+    AnyWindowHandle, Modifiers, TestAppContext, px, size,
+    test::{ClickOptions, TestWindowExt},
+};
 use support::{
     click, contexts,
     fake_cluster::{CRASHING, FakeCluster, RUNNING},
@@ -119,6 +122,101 @@ async fn escape_also_works_after_a_click_in_the_details(cx: &mut TestAppContext)
     assert_eq!(label(cx, window, "details-of"), "");
     press(cx, window, &["down", "enter"]);
     assert_eq!(label(cx, window, "details-of"), "web");
+}
+
+#[gpui_kit::test]
+async fn details_can_move_to_a_tab_and_stay_current_there(cx: &mut TestAppContext) {
+    let (server, window) = open_cluster(cx).await;
+    click(cx, window, ("row", 2_usize));
+    wait_for_label(cx, window, "details-status", "Running");
+    click(cx, window, "open-in-tab");
+    cx.run_until_parked();
+    assert_eq!(label(cx, window, "tab-web"), "web");
+    assert_eq!(label(cx, window, "details-of"), "web");
+    assert_eq!(label(cx, window, "pod-count"), "", "it has the whole page");
+    let has_button = with_window(cx, window, |window, _| {
+        window.try_find("close-details").is_some()
+    });
+    assert!(!has_button, "the tab has its own");
+
+    click(cx, window, "tab-pods");
+    cx.run_until_parked();
+    assert_eq!(label(cx, window, "pod-count"), "2");
+    assert_eq!(
+        label(cx, window, "details-of"),
+        "",
+        "it is not in two places"
+    );
+
+    server.put_pod("shop", "web", CRASHING);
+    wait_for_label(cx, window, "tab-web", "web, needs attention");
+    click(cx, window, "tab-web");
+    wait_for_label(cx, window, "details-status", "CrashLoopBackOff");
+}
+
+#[gpui_kit::test]
+async fn a_pod_never_has_two_tabs(cx: &mut TestAppContext) {
+    let (_server, window) = open_cluster(cx).await;
+    let click_with_modifier = |cx: &mut TestAppContext, row: usize| {
+        with_window(cx, window, |window, cx| {
+            let options = ClickOptions::new().with_modifiers(Modifiers::secondary_key(cx));
+            window.click_with_options(("row", row), options, cx);
+        });
+        cx.run_until_parked();
+    };
+    click_with_modifier(cx, 2);
+    assert_eq!(label(cx, window, "details-of"), "web");
+    click(cx, window, "tab-pods");
+    click_with_modifier(cx, 1);
+    assert_eq!(label(cx, window, "details-of"), "api");
+
+    // Both ways to open it lead to the tab that is there.
+    click(cx, window, "tab-pods");
+    click(cx, window, ("row", 2_usize));
+    cx.run_until_parked();
+    click(cx, window, "open-in-tab");
+    cx.run_until_parked();
+    assert_eq!(label(cx, window, "details-of"), "web");
+    press(cx, window, &["ctrl-tab"]);
+    assert_eq!(label(cx, window, "details-of"), "api");
+    press(cx, window, &["ctrl-tab"]);
+    assert_eq!(label(cx, window, "pod-count"), "2");
+    press(cx, window, &["ctrl-shift-tab"]);
+    assert_eq!(label(cx, window, "details-of"), "api");
+}
+
+#[gpui_kit::test]
+async fn closing_goes_from_tab_to_tab_to_workspace(cx: &mut TestAppContext) {
+    let (_server, window) = open_cluster(cx).await;
+    let close = "secondary-w";
+    for row in [1_usize, 2] {
+        click(cx, window, ("row", row));
+        cx.run_until_parked();
+        click(cx, window, "open-in-tab");
+        cx.run_until_parked();
+        click(cx, window, "tab-pods");
+        cx.run_until_parked();
+    }
+    click(cx, window, "tab-web");
+    cx.run_until_parked();
+    press(cx, window, &[close]);
+    assert_eq!(label(cx, window, "tab-web"), "");
+    assert_eq!(label(cx, window, "details-of"), "api");
+    press(cx, window, &[close]);
+    assert_eq!(label(cx, window, "tab-pods"), "", "no tabs, no bar");
+    assert_eq!(label(cx, window, "pod-count"), "2");
+    press(cx, window, &["enter"]);
+    assert_eq!(
+        label(cx, window, "details-of"),
+        "web",
+        "the list has the focus, and the same pod selected"
+    );
+    press(cx, window, &[close]);
+    assert_eq!(
+        label(cx, window, "pod-count"),
+        "",
+        "the workspace is closed"
+    );
 }
 
 #[gpui_kit::test]

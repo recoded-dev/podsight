@@ -42,6 +42,8 @@ pub struct PodView {
     events: Option<Events>,
     scroll: ScrollHandle,
     focus: FocusHandle,
+    /// A tab has its own button to close it.
+    is_tab: bool,
     _watching: Task<()>,
 }
 
@@ -54,6 +56,8 @@ struct Events {
 
 pub enum PodViewEvent {
     Close,
+    /// Give it the whole page.
+    OpenInTab,
 }
 
 impl EventEmitter<PodViewEvent> for PodView {}
@@ -77,6 +81,7 @@ impl PodView {
             events: None,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
+            is_tab: false,
             _watching: cx.spawn(async move |this, cx| {
                 while let Some(list) = pods.next().await {
                     let update = this.update(cx, |this, cx| {
@@ -102,6 +107,29 @@ impl PodView {
 
     pub fn is_about(&self, pod: &PodRow) -> bool {
         self.namespace == pod.namespace && self.name == pod.name
+    }
+
+    pub fn become_tab(&mut self, cx: &mut Context<Self>) {
+        self.is_tab = true;
+        cx.notify();
+    }
+
+    pub fn name(&self) -> SharedString {
+        self.name.clone()
+    }
+
+    pub fn namespace(&self) -> SharedString {
+        self.namespace.clone()
+    }
+
+    pub fn state(&self) -> &WatchState {
+        &self.state
+    }
+
+    pub fn needs_attention(&self) -> bool {
+        let details = self.details.as_ref();
+        !self.is_deleted
+            && details.is_some_and(|details| details.row.needs_attention(SystemTime::now()))
     }
 
     fn watch_events(&mut self, uid: &str, cx: &Context<Self>) {
@@ -166,16 +194,34 @@ impl PodView {
                             .child(format!("Pod in namespace {}", self.namespace)),
                     ),
             )
-            .child(
-                Button::new("close-details")
-                    .ghost()
-                    .small()
-                    .self_start()
-                    .icon(IconName::Close)
-                    .accessibility_label("Close details")
-                    .tooltip("Close details")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PodViewEvent::Close))),
-            )
+            .when(!self.is_tab, |header| {
+                header.child(
+                    div()
+                        .h_flex()
+                        .flex_shrink_0()
+                        .self_start()
+                        .child(
+                            Button::new("open-in-tab")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Maximize)
+                                .accessibility_label("Open in tab")
+                                .tooltip("Open in tab")
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(PodViewEvent::OpenInTab)),
+                                ),
+                        )
+                        .child(
+                            Button::new("close-details")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Close)
+                                .accessibility_label("Close details")
+                                .tooltip("Close details")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(PodViewEvent::Close))),
+                        ),
+                )
+            })
     }
 
     /// Says when the details can't be trusted.

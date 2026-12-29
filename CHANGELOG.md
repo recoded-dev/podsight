@@ -7,9 +7,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com) and [Semanti
 ### Added
 
 - Choose a context from your kubeconfig on the start page. "Switch cluster" in the sidebar brings you back there.
-- Open several workspaces next to each other, each with its own cluster and namespace. The ones in the background stay current and show how many pods need attention. ⌘T opens one, ⌘W closes it and ⌘1 to ⌘9 switch between them (Ctrl on Windows and Linux).
+- Open several workspaces next to each other, each with its own cluster and namespace. The ones in the background stay current and show how many pods need attention. ⌘T opens one, ⌘W closes it when it has no open tab in front, and ⌘1 to ⌘9 switch between them (Ctrl on Windows and Linux).
 - See a cluster's pods, updated live, with the same status words as `kubectl`. Pods that need attention come first: failing ones, and ones that take more than a minute to start or stop.
 - Click a pod, or press Enter on it, to see its containers, conditions and events next to the list, updated live. The arrow keys then move through the pods, and Escape closes the details.
+- Open the details of a pod in a tab, with the button in its details or by clicking the pod with ⌘ (Ctrl on Windows and Linux). Tabs stay current in the background and show when their pod needs attention. Ctrl+Tab goes to the next one and ⌘W closes the one in front.
 - When a pod has a problem, its details start with the cause in plain words and what to do next: pods that no node can run, images that cannot be downloaded, crashes, too little memory, failing probes, and missing ConfigMaps and Secrets. Other problems show what Kubernetes itself says.
 - Group pods by health, namespace or node, and filter them by name.
 - Click a column's title to sort the pods, and again to turn the order around. Groups stay in place, so problems stay on top.

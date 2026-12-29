@@ -17,7 +17,9 @@ use gpui_kit::{
         resizable::{ResizableState, h_resizable, resizable_panel},
         sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem},
         status_bar::StatusBar,
+        tab::{Tab, TabBar},
         table::{DataTable, TableEvent, TableState},
+        tooltip::Tooltip,
     },
     div,
     prelude::*,
@@ -31,7 +33,7 @@ use crate::{
     pod_view::{PodView, PodViewEvent},
 };
 
-actions!(podsight, [OpenDetails, CloseDetails]);
+actions!(podsight, [OpenDetails, CloseDetails, NextTab, PreviousTab]);
 
 const KEY_CONTEXT: &str = "Cluster";
 
@@ -42,13 +44,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", OpenDetails, Some("Cluster > DataTable")),
         KeyBinding::new("escape", CloseDetails, Some("Cluster > DataTable")),
         KeyBinding::new("escape", CloseDetails, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-tab", NextTab, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(KEY_CONTEXT)),
     ]);
 }
 
 /// Ages and health depend on the time, not only on what the cluster sends.
 const TICK: Duration = Duration::from_secs(30);
 
-/// One connected cluster: the sidebar, the pods, and the details of one.
+/// One connected cluster: the sidebar, the pods with the details of one next to
+/// them, and tabs with the details of others.
 pub struct ClusterView {
     backend: Rc<Backend>,
     cluster: Cluster,
@@ -70,6 +75,12 @@ pub struct ClusterView {
     details: Option<Details>,
     /// Remembers the panel's width while it is closed.
     panels: Entity<ResizableState>,
+    /// Details that have the whole page. They stay current in the background.
+    tabs: Vec<Details>,
+    /// The place of the tab on screen. Without one, it is the list of pods.
+    front: Option<usize>,
+    /// Gets the focus when the user clicks next to everything else.
+    focus: FocusHandle,
     _watching_namespaces: Task<()>,
     _ticking: Task<()>,
     _subscriptions: [Subscription; 6],
@@ -77,7 +88,7 @@ pub struct ClusterView {
 
 struct Details {
     view: Entity<PodView>,
-    _closed: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 struct Watched {
@@ -122,6 +133,7 @@ impl ClusterView {
                 .loop_selection(false)
                 .col_movable(false)
                 .col_selectable(false)
+                .select_on_modifier_click(false)
         });
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter pods"));
         let subscriptions = [
@@ -164,8 +176,12 @@ impl ClusterView {
                     _ => {}
                 },
             ),
-            cx.subscribe_in(&table, window, |this, _, Clicked(pod), window, cx| {
-                this.open(pod, window, cx);
+            cx.subscribe_in(&table, window, |this, _, clicked: &Clicked, window, cx| {
+                if clicked.in_tab {
+                    this.open_in_tab(&clicked.pod, window, cx);
+                } else {
+                    this.open(&clicked.pod, window, cx);
+                }
             }),
             cx.subscribe(&table, |this, _, _: &Sorted, cx| {
                 this.update_table(cx, |_| {});
@@ -192,6 +208,9 @@ impl ClusterView {
             has_resized_columns: false,
             details: None,
             panels: cx.new(|_| ResizableState::default()),
+            tabs: Vec::new(),
+            front: None,
+            focus: cx.focus_handle(),
             _ticking: cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(TICK).await;
@@ -400,14 +419,155 @@ impl ClusterView {
         if open.is_some_and(|details| details.view.read(cx).is_about(pod)) {
             return;
         }
-        let view = cx.new(|cx| PodView::new(&self.backend, &self.cluster, pod, cx));
-        self.details = Some(Details {
-            _closed: cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
-                PodViewEvent::Close => this.close(window, cx),
-            }),
-            view,
-        });
+        self.details = Some(self.details_of(pod, window, cx));
         self.update_table(cx, |table| table.is_compact = true);
+    }
+
+    fn details_of(&self, pod: &PodRow, window: &mut Window, cx: &mut Context<Self>) -> Details {
+        let view = cx.new(|cx| PodView::new(&self.backend, &self.cluster, pod, cx));
+        Details {
+            _subscriptions: [
+                cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+                    PodViewEvent::Close => this.close(window, cx),
+                    PodViewEvent::OpenInTab => this.move_to_tab(window, cx),
+                }),
+                // A tab shows whether its pod needs attention.
+                cx.observe(&view, |_, _, cx| cx.notify()),
+            ],
+            view,
+        }
+    }
+
+    /// The panel's view becomes the tab, so everything in it stays as it was.
+    fn move_to_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(details) = self.details.take() else {
+            return;
+        };
+        self.update_table(cx, |table| table.is_compact = false);
+        let pod = details.view.read(cx);
+        let (namespace, name) = (pod.namespace(), pod.name());
+        let place = self.tab_of(&namespace, &name, cx).unwrap_or_else(|| {
+            self.tabs.push(details);
+            self.tabs.len() - 1
+        });
+        self.show_tab(Some(place), window, cx);
+    }
+
+    fn open_in_tab(&mut self, pod: &PodRow, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.tab_of(&pod.namespace, &pod.name, cx);
+        let place = place.unwrap_or_else(|| {
+            self.tabs.push(self.details_of(pod, window, cx));
+            self.tabs.len() - 1
+        });
+        self.show_tab(Some(place), window, cx);
+    }
+
+    fn tab_of(&self, namespace: &str, name: &str, cx: &App) -> Option<usize> {
+        self.tabs.iter().position(|tab| {
+            let pod = tab.view.read(cx);
+            pod.namespace() == namespace && pod.name() == name
+        })
+    }
+
+    fn show_tab(&mut self, place: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.front = place.filter(|place| *place < self.tabs.len());
+        if let Some(place) = self.front {
+            self.tabs[place].view.update(cx, PodView::become_tab);
+        }
+        self.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// Goes around, with the list of pods as the first one.
+    fn step_tab(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.tabs.len() + 1;
+        let current = self.front.map_or(0, |place| place + 1);
+        let next = (current + step) % count;
+        self.show_tab(next.checked_sub(1), window, cx);
+    }
+
+    /// Closes the tab in front. Returns whether there was one.
+    pub fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let place = self.front;
+        if let Some(place) = place {
+            self.close_tab_at(place, window, cx);
+        }
+        place.is_some()
+    }
+
+    fn close_tab_at(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.remove(place);
+        // Closing the one in front shows the one before it, and in the end the
+        // list of pods.
+        let front = match self.front {
+            Some(front) if front >= place => front.checked_sub(1),
+            front => front,
+        };
+        self.show_tab(front, window, cx);
+    }
+
+    fn tab_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let tabs = self.tabs.iter().enumerate().map(|(place, tab)| {
+            let pod = tab.view.read(cx);
+            let needs_attention = pod.needs_attention();
+            let name = pod.name();
+            let label = if needs_attention {
+                format!("{name}, needs attention")
+            } else {
+                name.to_string()
+            };
+            let id = SharedString::from(format!("tab-{name}"));
+            let about = format!("{name} in namespace {}", pod.namespace());
+            Tab::new()
+                .aria_label(label.clone())
+                .child(
+                    div()
+                        .id(id)
+                        .test_support()
+                        .aria_label(label)
+                        .h_flex()
+                        .gap_1p5()
+                        .max_w(rems(16.))
+                        .when(needs_attention, |tab| {
+                            tab.child(
+                                Icon::new(IconName::TriangleAlert)
+                                    .xsmall()
+                                    .flex_shrink_0()
+                                    .text_color(cx.theme().red),
+                            )
+                        })
+                        .child(div().min_w_0().truncate().child(name.clone()))
+                        .tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx)),
+                )
+                .suffix(
+                    Button::new("close-tab")
+                        .ghost()
+                        .xsmall()
+                        .mr_1()
+                        .icon(IconName::Close)
+                        .accessibility_label(format!("Close {name}"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            // Otherwise the tab would come to the front too.
+                            cx.stop_propagation();
+                            this.close_tab_at(place, window, cx);
+                        })),
+                )
+        });
+        TabBar::new("tabs")
+            .child(
+                Tab::new().aria_label("Pods").child(
+                    div()
+                        .id("tab-pods")
+                        .test_support()
+                        .aria_label("Pods")
+                        .child("Pods"),
+                ),
+            )
+            .children(tabs)
+            .selected_index(self.front.map_or(0, |place| place + 1))
+            .on_click(cx.listener(|this, place: &usize, window, cx| {
+                this.show_tab(place.checked_sub(1), window, cx);
+            }))
     }
 
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -550,8 +710,12 @@ impl ClusterView {
         }
     }
 
-    fn status(&self) -> (SharedString, IconName) {
-        match &self.state {
+    fn status(&self, cx: &App) -> (SharedString, IconName) {
+        let state = match self.front {
+            Some(place) => self.tabs[place].view.read(cx).state(),
+            None => &self.state,
+        };
+        match state {
             WatchState::Loading => ("Loading…".into(), IconName::LoaderCircle),
             WatchState::Live => ("Live".into(), IconName::CircleCheck),
             WatchState::Reconnecting { .. } => ("Reconnecting…".into(), IconName::LoaderCircle),
@@ -655,7 +819,10 @@ impl ClusterView {
                 SidebarMenu::new().child(
                     SidebarMenuItem::new("Pods")
                         .icon(Icon::new(IconName::GalleryVerticalEnd))
-                        .active(true),
+                        .active(self.front.is_none())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_tab(None, window, cx);
+                        })),
                 ),
             )
     }
@@ -698,25 +865,41 @@ impl ClusterView {
 
 impl Focusable for ClusterView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.table.focus_handle(cx)
+        match self.front {
+            Some(place) => self.tabs[place].view.focus_handle(cx),
+            None => self.table.focus_handle(cx),
+        }
     }
 }
 
 impl Render for ClusterView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (status, status_icon) = self.status();
+        let (status, status_icon) = self.status(cx);
+        let page = match self.front {
+            Some(place) => div().child(self.tabs[place].view.clone()),
+            None => div()
+                .v_flex()
+                .child(self.toolbar(cx))
+                .children(self.problem(cx))
+                .child(div().flex_1().min_h_0().child(self.list_and_details(cx))),
+        };
 
         div()
             .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenDetails, window, cx| {
                 this.open_selected(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CloseDetails, window, cx| {
-                if this.details.is_some() {
+                if this.front.is_none() && this.details.is_some() {
                     this.close(window, cx);
                 } else {
                     cx.propagate();
                 }
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                this.step_tab(this.tabs.len(), window, cx);
             }))
             .h_flex()
             .size_full()
@@ -727,9 +910,10 @@ impl Render for ClusterView {
                     .v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(self.toolbar(cx))
-                    .children(self.problem(cx))
-                    .child(div().flex_1().min_h_0().child(self.list_and_details(cx)))
+                    .when(!self.tabs.is_empty(), |column| {
+                        column.child(self.tab_bar(cx))
+                    })
+                    .child(page.flex_1().min_h_0())
                     .child(
                         StatusBar::new()
                             .left(

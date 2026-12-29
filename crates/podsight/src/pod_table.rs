@@ -157,7 +157,11 @@ pub struct Sorted;
 impl EventEmitter<Sorted> for TableState<PodTable> {}
 
 /// The user clicked a pod.
-pub struct Clicked(pub Arc<PodRow>);
+pub struct Clicked {
+    pub pod: Arc<PodRow>,
+    /// With ⌘ on macOS, or Ctrl elsewhere.
+    pub in_tab: bool,
+}
 
 impl EventEmitter<Clicked> for TableState<PodTable> {}
 
@@ -400,8 +404,11 @@ impl TableDelegate for PodTable {
             Some(Row::Heading { title, count }) => (title, count),
             Some(Row::Pod(pod)) => {
                 let pod = pod.clone();
-                return element.on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    cx.emit(Clicked(pod.clone()));
+                return element.on_click(cx.listener(move |_, click: &ClickEvent, _, cx| {
+                    cx.emit(Clicked {
+                        pod: pod.clone(),
+                        in_tab: click.modifiers().secondary(cx),
+                    });
                 }));
             }
             None => return element,

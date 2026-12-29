@@ -2,7 +2,7 @@ use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, actions};
 
 use crate::{
     cluster_view,
-    workspaces::{self, CloseWorkspace, NewWorkspace},
+    workspaces::{self, Close, NewWorkspace},
 };
 
 actions!(podsight, [Quit, Hide, HideOthers, ShowAll]);
@@ -34,7 +34,7 @@ pub fn init(cx: &mut App) {
         ]),
         Menu::new("File").items([
             MenuItem::action("New Workspace", NewWorkspace),
-            MenuItem::action("Close Workspace", CloseWorkspace),
+            MenuItem::action("Close Tab or Workspace", Close),
         ]),
         // macOS adds its own items to a menu with this name.
         Menu::new("Window"),

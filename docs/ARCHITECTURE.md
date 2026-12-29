@@ -54,6 +54,8 @@ A `Workspace` shows either `ClusterPicker` or the `ClusterView` of the connected
 
 `explain` in `podsight-core` turns a pod and its events into a cause and a next step. It is a plain function, tested with what a real cluster reported: every manifest in `dev/failures` has a recording in `crates/podsight-core/tests/failures`, written by `dev/failures/record.sh`. To add an explanation, add a manifest, record it, and add a line to the table in the tests. Kubernetes' messages aren't an API and can change, so an unknown one falls back to its own words, and recording again after a Kubernetes release shows what changed.
 
+"Open in tab" moves the `PodView` entity out of the panel and into `ClusterView::tabs`, so everything in it stays as it was. Every tab keeps its watches, also in the background. A pod has at most one tab. Tabs belong to the `ClusterView`, so they are gone after switching to another cluster. ⌘W is handled by `Workspaces`, which first asks the workspace in front to close a tab. If the views handled it by themselves, it would depend on where the focus is whether a tab or the whole workspace closes.
+
 A `KeyBinding` for the same key and context as one of gpui-kit's wins if it is added later. That is how Escape closes the panel before it clears the table's selection, and why `menu::init` comes after `gpui_kit::init`.
 
 Ages and health also change without news from the cluster, so `ClusterView` refreshes them every 30 seconds.

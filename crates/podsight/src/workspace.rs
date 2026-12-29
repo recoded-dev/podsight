@@ -64,6 +64,15 @@ impl Workspace {
         self.focus(window, cx);
     }
 
+    /// Closes the tab in front. Returns whether there was one.
+    pub fn close_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.cluster.as_ref().is_some_and(|cluster| {
+            cluster
+                .view
+                .update(cx, |view, cx| view.close_tab(window, cx))
+        })
+    }
+
     /// Lets the user type or use the arrow keys right away.
     fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_in_front {
