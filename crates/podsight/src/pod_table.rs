@@ -142,6 +142,12 @@ impl PodTable {
         self.grouping
     }
 
+    /// How many pods need attention, whether or not they match the filter.
+    pub fn needs_attention(&self) -> usize {
+        let pods = self.pods.iter();
+        pods.filter(|pod| pod.needs_attention(self.now)).count()
+    }
+
     /// How many pods match the filter.
     pub fn shown(&self) -> usize {
         let is_pod = |row: &&Row| matches!(row, Row::Pod(_));

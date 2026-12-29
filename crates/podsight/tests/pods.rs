@@ -6,7 +6,7 @@ use gpui_kit::{AnyWindowHandle, TestAppContext, test::TestWindowExt};
 use support::{
     click, contexts,
     fake_cluster::{CRASHING, FakeCluster, PENDING, RUNNING},
-    label, open, wait_for_label, with_window,
+    label, open, press, wait_for_label, with_window,
 };
 
 async fn open_cluster(cx: &mut TestAppContext, server: &FakeCluster) -> AnyWindowHandle {
@@ -14,13 +14,6 @@ async fn open_cluster(cx: &mut TestAppContext, server: &FakeCluster) -> AnyWindo
     click(cx, window, "context-kind-dev");
     wait_for_label(cx, window, "status", "Live");
     window
-}
-
-fn press(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &[&str]) {
-    for key in keys {
-        with_window(cx, window, |window, cx| window.press(key, cx));
-        cx.run_until_parked();
-    }
 }
 
 /// The visible rows, shortened to the pod's name or the whole heading.

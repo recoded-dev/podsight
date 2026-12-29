@@ -1,8 +1,8 @@
 use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
-    AppContext, Context, Entity, EventEmitter, Focusable, IntoElement, ParentElement, Render, Role,
-    SharedString, Styled, Subscription, Task, Window,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    ParentElement, Render, Role, SharedString, Styled, Subscription, Task, Window,
     base::TestSupportExt,
     component::{
         ActiveTheme, Icon, IconName, Sizable, StyledExt,
@@ -66,6 +66,14 @@ pub enum ClusterEvent {
 
 impl EventEmitter<ClusterEvent> for ClusterView {}
 
+/// What to know about a cluster that is not on screen.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Summary {
+    pub needs_attention: usize,
+    /// It will not update again by itself.
+    pub is_stopped: bool,
+}
+
 impl ClusterView {
     pub fn new(
         backend: Rc<Backend>,
@@ -111,8 +119,6 @@ impl ClusterView {
                 _ => {}
             }),
         ];
-        // The arrow keys should work right away.
-        table.focus_handle(cx).focus(window, cx);
         let mut this = Self {
             _watching_namespaces: Self::watch_namespaces(&backend, &cluster, window, cx),
             namespace,
@@ -138,6 +144,17 @@ impl ClusterView {
         };
         this.watch(cx);
         this
+    }
+
+    pub fn cluster_name(&self) -> SharedString {
+        self.cluster.context().into()
+    }
+
+    pub fn summary(&self, cx: &App) -> Summary {
+        Summary {
+            needs_attention: self.table.read(cx).delegate().needs_attention(),
+            is_stopped: matches!(self.state, WatchState::Stopped { .. }),
+        }
     }
 
     fn watch(&mut self, cx: &mut Context<Self>) {
@@ -197,7 +214,7 @@ impl ClusterView {
         cx: &mut Context<Self>,
     ) {
         // Back to the pods, so the arrow keys work on them.
-        self.table.focus_handle(cx).focus(window, cx);
+        self.focus_handle(cx).focus(window, cx);
         if namespace == self.namespace {
             return;
         }
@@ -399,7 +416,7 @@ impl ClusterView {
     }
 
     fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let context = SharedString::from(self.cluster.context());
+        let context = self.cluster_name();
         Sidebar::new("sidebar")
             .collapsible(SidebarCollapsible::None)
             .w(px(216.))
@@ -429,6 +446,8 @@ impl ClusterView {
                                     .ghost()
                                     .small()
                                     .compact()
+                                    // Lines the icon up with the name.
+                                    .ml(rems(-0.5))
                                     .icon(IconName::ArrowLeft)
                                     .label("Switch cluster")
                                     .on_click(
@@ -462,6 +481,12 @@ impl ClusterView {
                         .active(true),
                 ),
             )
+    }
+}
+
+impl Focusable for ClusterView {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.table.focus_handle(cx)
     }
 }
 

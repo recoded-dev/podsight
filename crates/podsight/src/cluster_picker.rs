@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    AppContext, Context, Entity, EventEmitter, Focusable, IntoElement, ParentElement, Render, Role,
-    SharedString, Styled, Subscription, Task, Window,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    ParentElement, Render, Role, SharedString, Styled, Subscription, Task, Window,
     base::TestSupportExt,
     component::{
         ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
@@ -26,7 +26,7 @@ enum Connection {
 /// by accident.
 pub struct ClusterPicker {
     backend: Rc<Backend>,
-    contexts: Result<Contexts>,
+    contexts: Rc<Result<Contexts>>,
     listed: Vec<ClusterContext>,
     filter: Entity<InputState>,
     connection: Connection,
@@ -43,13 +43,12 @@ impl EventEmitter<Connected> for ClusterPicker {}
 impl ClusterPicker {
     pub fn new(
         backend: Rc<Backend>,
-        contexts: Result<Contexts>,
+        contexts: Rc<Result<Contexts>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let listed = contexts.as_ref().map(Contexts::list).unwrap_or_default();
+        let listed = (*contexts).as_ref().map(Contexts::list).unwrap_or_default();
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Find a cluster"));
-        filter.focus_handle(cx).focus(window, cx);
         let filtered = cx.subscribe(&filter, |_, _, event, cx| {
             if let InputEvent::Change = event {
                 cx.notify();
@@ -66,17 +65,16 @@ impl ClusterPicker {
         }
     }
 
-    /// Shows all clusters again, ready to type a name.
+    /// Shows all clusters again.
     pub fn start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.filter.update(cx, |filter, cx| {
             filter.set_value("", window, cx);
         });
-        self.filter.focus_handle(cx).focus(window, cx);
         self.cancel(cx);
     }
 
     pub fn connect(&mut self, context: String, cx: &mut Context<Self>) {
-        let Ok(contexts) = &self.contexts else {
+        let Ok(contexts) = &*self.contexts else {
             return;
         };
         let request = self.backend.connect(contexts, &context);
@@ -110,7 +108,7 @@ impl ClusterPicker {
     }
 
     fn status(&self) -> (SharedString, bool) {
-        if let Err(error) = &self.contexts {
+        if let Err(error) = &*self.contexts {
             return (error.to_string().into(), true);
         }
         if self.listed.is_empty() {
@@ -166,6 +164,12 @@ impl ClusterPicker {
                     }),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.connect(name.clone(), cx)))
+    }
+}
+
+impl Focusable for ClusterPicker {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.filter.focus_handle(cx)
     }
 }
 

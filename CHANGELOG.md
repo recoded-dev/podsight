@@ -7,6 +7,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com) and [Semanti
 ### Added
 
 - Choose a context from your kubeconfig on the start page. "Switch cluster" in the sidebar brings you back there.
+- Open several workspaces next to each other, each with its own cluster and namespace. The ones in the background stay current and show how many pods need attention. ⌘T opens one, ⌘W closes it and ⌘1 to ⌘9 switch between them (Ctrl on Windows and Linux).
 - See a cluster's pods, updated live, with the same status words as `kubectl`. Pods that need attention come first: failing ones, and ones that take more than a minute to start or stop.
 - Group pods by health, namespace or node, and filter them by name.
 - Switch between namespaces from the sidebar. If you are not allowed to list them, type the name.

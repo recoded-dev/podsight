@@ -5,5 +5,6 @@ mod cluster_view;
 mod namespace_list;
 mod pod_table;
 mod workspace;
+mod workspaces;
 
-pub use workspace::Workspace;
+pub use workspaces::{Workspaces, init};

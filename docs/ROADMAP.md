@@ -18,6 +18,7 @@ Finish milestones in order. Each ends in something usable.
 - [x] Namespace switcher that also works when listing namespaces is forbidden
 - [x] Context and namespace always visible
 - [x] Start page to choose a cluster, and the way back to it
+- [x] Several workspaces next to each other
 
 **Done when:** a pod created in kind appears without a refresh, restarting the cluster recovers by itself, and a list of 5,000 pods scrolls smoothly.
 

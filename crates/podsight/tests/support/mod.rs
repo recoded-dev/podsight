@@ -10,7 +10,7 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext, ElementId, TestAppContext, Window, WindowOptions,
     test::TestWindowExt,
 };
-use podsight::Workspace;
+use podsight::Workspaces;
 use podsight_core::{Backend, Contexts};
 
 /// A kubeconfig with one context, `kind-dev`.
@@ -46,11 +46,12 @@ pub async fn open(cx: &mut TestAppContext, contexts: Contexts) -> AnyWindowHandl
     // The backend's Tokio threads are outside GPUI's deterministic executor.
     cx.executor().allow_parking();
     cx.update(gpui_kit::init);
+    cx.update(podsight::init);
     let backend = Backend::new().expect("backend");
     let (window, _) = cx
         .update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Workspace::new(backend, Ok(contexts), window, cx))
+                cx.new(|cx| Workspaces::new(backend, Ok(contexts), window, cx))
             })
         })
         .await
@@ -74,6 +75,13 @@ pub fn with_window<T>(
 pub fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) {
     let id = id.into();
     with_window(cx, window, |window, cx| window.click(id, cx));
+}
+
+pub fn press(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &[&str]) {
+    for key in keys {
+        with_window(cx, window, |window, cx| window.press(key, cx));
+        cx.run_until_parked();
+    }
 }
 
 pub fn label(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) -> String {
