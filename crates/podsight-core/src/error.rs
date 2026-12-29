@@ -58,6 +58,8 @@ pub enum Error {
          usually metrics-server."
     )]
     NotMeasured,
+    #[error("the cluster sent an answer that PodSight does not understand")]
+    UnknownAnswer,
     #[error("the cluster stopped sending updates")]
     WatchFailed,
     #[error("could not start the background runtime: {0}")]

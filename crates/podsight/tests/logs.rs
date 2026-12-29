@@ -12,7 +12,7 @@ use support::{
 async fn open_logs(cx: &mut TestAppContext, server: &FakeCluster) -> AnyWindowHandle {
     let window = open(cx, contexts(&server.url)).await;
     click(cx, window, "context-kind-dev");
-    wait_for_label(cx, window, "pod-count", "1");
+    wait_for_label(cx, window, "count", "1");
     click(cx, window, ("row", 1_usize));
     wait_for_label(cx, window, "details-status", "");
     click(cx, window, "Logs");
@@ -137,7 +137,7 @@ async fn an_explanation_leads_to_the_logs_from_before_the_crash(cx: &mut TestApp
     server.write_log("shop", "web", "starting");
     let window = open(cx, contexts(&server.url)).await;
     click(cx, window, "context-kind-dev");
-    wait_for_label(cx, window, "pod-count", "1");
+    wait_for_label(cx, window, "count", "1");
     click(cx, window, ("row", 1_usize));
     wait_for_label(cx, window, "explanation", "The program keeps crashing");
     click(cx, window, "show-logs");

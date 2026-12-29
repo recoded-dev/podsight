@@ -81,7 +81,7 @@ impl PodUsage {
 
 /// Reads an amount the way Kubernetes writes it: `250m` is a quarter, `64Mi`
 /// is 64 times 1024².
-pub(crate) fn quantity(text: &str) -> Option<f64> {
+pub fn quantity(text: &str) -> Option<f64> {
     let is_unit = |letter: char| letter.is_ascii_alphabetic();
     // Such as `1e3`. A single `E` is a unit.
     if let Ok(number) = text.parse::<f64>() {

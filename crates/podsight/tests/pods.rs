@@ -46,15 +46,15 @@ async fn shows_pods_and_keeps_them_current(cx: &mut TestAppContext) {
     let server = FakeCluster::start();
     server.put_pod("shop", "web", RUNNING);
     let window = open_cluster(cx, &server).await;
-    assert_eq!(label(cx, window, "pod-count"), "1");
+    assert_eq!(label(cx, window, "count"), "1");
     assert!(label(cx, window, ("row", 1_usize)).starts_with("web, shop, Running, 0, "));
 
     server.put_pod("shop", "api", CRASHING);
-    wait_for_label(cx, window, "pod-count", "2");
+    wait_for_label(cx, window, "count", "2");
     assert!(label(cx, window, ("row", 1_usize)).starts_with("api, shop, CrashLoopBackOff, 14, "));
 
     server.delete_pod("shop", "api");
-    wait_for_label(cx, window, "pod-count", "1");
+    wait_for_label(cx, window, "count", "1");
 }
 
 #[gpui_kit::test]
@@ -133,7 +133,7 @@ async fn the_filter_searches_names(cx: &mut TestAppContext) {
     click(cx, window, "filter");
     with_window(cx, window, |window, cx| window.input(" WEB", cx));
     cx.run_until_parked();
-    assert_eq!(label(cx, window, "pod-count"), "2 of 3");
+    assert_eq!(label(cx, window, "count"), "2 of 3");
     assert_eq!(
         rows(cx, window),
         ["Needs attention, 1", "web-db", "Healthy, 1", "web"]
@@ -142,11 +142,11 @@ async fn the_filter_searches_names(cx: &mut TestAppContext) {
     // New pods are filtered too.
     server.put_pod("shop", "web-2", RUNNING);
     server.put_pod("shop", "api-2", RUNNING);
-    wait_for_label(cx, window, "pod-count", "3 of 5");
+    wait_for_label(cx, window, "count", "3 of 5");
 
     with_window(cx, window, |window, cx| window.input("x", cx));
     cx.run_until_parked();
-    assert_eq!(label(cx, window, "pod-count"), "0 of 5");
+    assert_eq!(label(cx, window, "count"), "0 of 5");
 }
 
 #[gpui_kit::test]
@@ -157,24 +157,20 @@ async fn the_shortcut_searches_where_the_user_is(cx: &mut TestAppContext) {
     server.write_log("shop", "api", "ready");
     let window = open_cluster(cx, &server).await;
     search(cx, window, "x");
-    assert_eq!(label(cx, window, "pod-count"), "0 of 2");
+    assert_eq!(label(cx, window, "count"), "0 of 2");
     search(cx, window, "a");
-    assert_eq!(label(cx, window, "pod-count"), "1 of 2", "x was replaced");
+    assert_eq!(label(cx, window, "count"), "1 of 2", "x was replaced");
 
     click(cx, window, ("row", 1_usize));
     wait_for_label(cx, window, "details-status", "Running");
     click(cx, window, "Logs");
     wait_for_label(cx, window, "log-status", "1 line");
     search(cx, window, "x");
-    assert_eq!(
-        label(cx, window, "pod-count"),
-        "1 of 2",
-        "it is for the logs"
-    );
+    assert_eq!(label(cx, window, "count"), "1 of 2", "it is for the logs");
 
     click(cx, window, ("row", 1_usize));
     search(cx, window, "x");
-    assert_eq!(label(cx, window, "pod-count"), "0 of 2");
+    assert_eq!(label(cx, window, "count"), "0 of 2");
 }
 
 fn search(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
@@ -221,7 +217,7 @@ async fn thousands_of_pods_draw_only_the_visible_ones(cx: &mut TestAppContext) {
         server.put_pod("shop", &format!("web-{index:04}"), RUNNING);
     }
     let window = open_cluster(cx, &server).await;
-    assert_eq!(label(cx, window, "pod-count"), "5000");
+    assert_eq!(label(cx, window, "count"), "5000");
 
     press(cx, window, &["down", "end"]);
     let last = label(cx, window, ("row", 5000_usize));
@@ -251,14 +247,14 @@ async fn the_namespace_can_be_switched(cx: &mut TestAppContext) {
     assert_eq!(rows(cx, window), ["Healthy, 2", "api", "web"]);
 
     pick_namespace(cx, window, "shop");
-    wait_for_label(cx, window, "pod-count", "1");
+    wait_for_label(cx, window, "count", "1");
     assert_eq!(rows(cx, window), ["Healthy, 1", "web"]);
     // The keyboard is back on the pods.
     press(cx, window, &["down"]);
     assert_eq!(selected(cx, window).as_deref(), Some("web"));
 
     pick_namespace(cx, window, "all name");
-    wait_for_label(cx, window, "pod-count", "2");
+    wait_for_label(cx, window, "count", "2");
 }
 
 #[gpui_kit::test]
@@ -344,7 +340,7 @@ async fn a_divider_follows_the_pointer(cx: &mut TestAppContext) {
     // An update asks for the columns again, which keeps the widths.
     let widths: Vec<_> = (0..5).map(|column| divider(cx, window, column)).collect();
     server.put_pod("shop", "api", RUNNING);
-    wait_for_label(cx, window, "pod-count", "2");
+    wait_for_label(cx, window, "count", "2");
     let after: Vec<_> = (0..5).map(|column| divider(cx, window, column)).collect();
     assert_eq!(after, widths);
 }
@@ -411,7 +407,7 @@ async fn a_click_on_a_header_sorts_within_the_groups(cx: &mut TestAppContext) {
     assert_eq!(rows(cx, window)[3..], ["a", "b", "c"]);
     // New pods end up in the right place, and headings are still skipped.
     server.put_pod("shop", "aa", &restarted(0));
-    wait_for_label(cx, window, "pod-count", "5");
+    wait_for_label(cx, window, "count", "5");
     assert_eq!(rows(cx, window)[3..], ["a", "aa", "b", "c"]);
     press(cx, window, &["up"]);
     assert_eq!(selected(cx, window).as_deref(), Some("z"));
@@ -457,7 +453,7 @@ async fn several_namespaces_can_be_combined(cx: &mut TestAppContext) {
     press(cx, window, &["escape"]);
 
     pick_namespace(cx, window, "shop");
-    wait_for_label(cx, window, "pod-count", "1");
+    wait_for_label(cx, window, "count", "1");
     let lists_of_shop = || {
         let requests = server.requests();
         let is_shop = |path: &&String| *path == "/api/v1/namespaces/shop/pods";
@@ -470,14 +466,14 @@ async fn several_namespaces_can_be_combined(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(label(cx, window, ("namespace", 1_usize)), "shop");
     click(cx, window, ("tick", 3_usize));
-    wait_for_label(cx, window, "pod-count", "2");
+    wait_for_label(cx, window, "count", "2");
     assert_eq!(rows(cx, window), ["Healthy, 2", "web", "job"]);
     assert_eq!(label(cx, window, "namespace"), "Namespace: shop, test");
     // The list is still open.
     click(cx, window, ("tick", 2_usize));
-    wait_for_label(cx, window, "pod-count", "3");
+    wait_for_label(cx, window, "count", "3");
     click(cx, window, ("tick", 1_usize));
-    wait_for_label(cx, window, "pod-count", "2");
+    wait_for_label(cx, window, "count", "2");
     assert_eq!(rows(cx, window), ["Healthy, 2", "api", "job"]);
     assert!(
         lists_of_shop() <= before + 1,
@@ -489,7 +485,7 @@ async fn several_namespaces_can_be_combined(cx: &mut TestAppContext) {
     click(cx, window, "group-by");
     press(cx, window, &["down", "enter"]);
     server.put_pod("test", "job-2", RUNNING);
-    wait_for_label(cx, window, "pod-count", "3");
+    wait_for_label(cx, window, "count", "3");
     assert_eq!(
         rows(cx, window),
         ["blog, 1", "api", "test, 2", "job", "job-2"]
@@ -498,7 +494,7 @@ async fn several_namespaces_can_be_combined(cx: &mut TestAppContext) {
     // The first choice is all of them again.
     click(cx, window, "namespace");
     click(cx, window, ("namespace", 0_usize));
-    wait_for_label(cx, window, "pod-count", "4");
+    wait_for_label(cx, window, "count", "4");
     assert_eq!(label(cx, window, "namespace"), "Namespace: All namespaces");
     press(cx, window, &["down"]);
     assert_eq!(selected(cx, window).as_deref(), Some("api"));
@@ -531,5 +527,5 @@ async fn one_refused_namespace_does_not_hide_the_others(cx: &mut TestAppContext)
     press(cx, window, &["escape"]);
     click(cx, window, "reconnect");
     wait_for_label(cx, window, "status", "Live");
-    assert_eq!(label(cx, window, "pod-count"), "2");
+    assert_eq!(label(cx, window, "count"), "2");
 }

@@ -4,12 +4,11 @@ use gpui_kit::{
     App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, SharedString,
     Styled, Subscription, Window, div,
 };
-use podsight_core::{Backend, Contexts, Result};
+use podsight_core::{Backend, Contexts, ResourceKind, Result};
 
 use crate::{
     cluster_picker::{ClusterPicker, Connected},
-    cluster_view::{ClusterEvent, ClusterView, Summary},
-    namespace_list::Namespaces,
+    cluster_view::{ClusterEvent, ClusterView, Shown, Summary},
 };
 
 /// One tile of the strip: first the choice of a cluster, then that cluster.
@@ -17,8 +16,8 @@ pub struct Workspace {
     backend: Rc<Backend>,
     picker: Entity<ClusterPicker>,
     cluster: Option<OpenCluster>,
-    /// The context and namespaces to go back to after a reconnect.
-    resume: Option<(String, Namespaces)>,
+    /// The context and page to go back to after a reconnect.
+    resume: Option<(String, Shown)>,
     /// Only the workspace on screen may take the focus.
     is_in_front: bool,
     _connected: Subscription,
@@ -92,13 +91,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let namespaces = match self.resume.take() {
-            Some((context, namespaces)) if context == cluster.context() => namespaces,
-            _ => cluster.namespace().map(str::to_owned).into_iter().collect(),
+        let shown = match self.resume.take() {
+            Some((context, shown)) if context == cluster.context() => shown,
+            _ => Shown {
+                kind: ResourceKind::pod(),
+                namespaces: cluster.namespace().map(str::to_owned).into_iter().collect(),
+            },
         };
         let view = cx.new(|cx| {
             let backend = self.backend.clone();
-            ClusterView::new(backend, cluster.clone(), namespaces, window, cx)
+            ClusterView::new(backend, cluster.clone(), shown, window, cx)
         });
         self.cluster = Some(OpenCluster {
             _subscriptions: [
@@ -140,10 +142,7 @@ impl Workspace {
         });
         self.resume = match event {
             ClusterEvent::Switch => None,
-            ClusterEvent::Reconnect {
-                context,
-                namespaces,
-            } => Some((context.clone(), namespaces.clone())),
+            ClusterEvent::Reconnect { context, shown } => Some((context.clone(), shown.clone())),
         };
         self.focus(window, cx);
         cx.notify();

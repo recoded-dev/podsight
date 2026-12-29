@@ -38,6 +38,8 @@ Dropping the `Watch` stops the work.
 
 CPU and memory use are the exception. Kubernetes' metrics API can't be watched, so `Backend::watch_usage` asks for it every 15 seconds, which is how often metrics-server measures. It hands the numbers out as a `Watch` too, so views don't notice the difference. The API is optional. Without it, PodSight says so and looks again once a minute. Numbers don't stay on screen after an error, unlike pods, because nothing would show that they are old.
 
+`Backend::watch_resources` follows any kind of resource. It asks for tables instead of objects, see [ADR 4](adr/0004-lists-from-the-table-api.md). Only pods have a type of their own. In the UI, an `Item` is either of the two, and `Columns` says what a list shows about it.
+
 Kubernetes can list one namespace or all of them, but not a few. So `ListView` has one `Watch` for each chosen namespace, and `WatchedList::combine` makes one list of them. This also works for users who may not see all namespaces, which watching everything and filtering it would not. Choosing one more namespace only starts one more watch. If some have stopped and the others are live, the state is `Incomplete`.
 
 After any error the task starts over with a complete list. kube-rs could often continue by itself, but doesn't tell us when it has, so the UI couldn't say that its pods are right again. Attempts are at most 10 seconds apart. Two kinds of errors stop the watch until the user acts: failed logins, because trying again could open a browser each time, and missing permissions. A cluster that restarts can refuse everyone for a moment, so a refusal after a working connection is retried a few times first.
@@ -48,7 +50,7 @@ A connection can also die silently, for example when the computer sleeps. PodSig
 
 `Workspaces` is the root view: the strip on the left and the workspace in front. The other workspaces keep their entities, so their watches go on and they are current when the user comes back. A `Workspace` passes on a change in the background only when the strip shows something different, because every notification draws the window again. Only the workspace in front may take the focus.
 
-`ClusterView` is one connected cluster: the sidebar, the tabs and the status bar. `ListView` is a page with a list, a filter and the panel with details. It tells `ClusterView` when something should open in a tab.
+`ClusterView` is one connected cluster: the sidebar, the tabs and the status bar. It asks the cluster which kinds of resources it has, and again when the user comes back to the window after more than a minute, because someone may have installed something. `ListView` is a page with the list of one kind, a filter and the panel with details. Only the page on screen is followed, and the pods, which the strip with workspaces needs. Another page keeps its last items and catches up when the user returns. It tells `ClusterView` when something should open in a tab.
 
 The chosen namespaces belong to the cluster, not to one page: every page about things in a namespace shows the same `NamespacePicker` in the same place. Nodes and namespaces themselves are not in a namespace, so it is not in the sidebar.
 

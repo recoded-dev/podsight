@@ -20,7 +20,7 @@ async fn open_cluster(cx: &mut TestAppContext) -> (FakeCluster, AnyWindowHandle)
     server.put_pod("shop", "web", RUNNING);
     let window = open(cx, contexts(&server.url)).await;
     click(cx, window, "context-kind-dev");
-    wait_for_label(cx, window, "pod-count", "2");
+    wait_for_label(cx, window, "count", "2");
     (server, window)
 }
 
@@ -134,15 +134,15 @@ async fn details_can_move_to_a_tab_and_stay_current_there(cx: &mut TestAppContex
     cx.run_until_parked();
     assert_eq!(label(cx, window, "tab-web"), "web");
     assert_eq!(label(cx, window, "details-of"), "web");
-    assert_eq!(label(cx, window, "pod-count"), "", "it has the whole page");
+    assert_eq!(label(cx, window, "count"), "", "it has the whole page");
     let has_button = with_window(cx, window, |window, _| {
         window.try_find("close-details").is_some()
     });
     assert!(!has_button, "the tab has its own");
 
-    click(cx, window, "tab-pods");
+    click(cx, window, "tab-list");
     cx.run_until_parked();
-    assert_eq!(label(cx, window, "pod-count"), "2");
+    assert_eq!(label(cx, window, "count"), "2");
     assert_eq!(
         label(cx, window, "details-of"),
         "",
@@ -199,7 +199,7 @@ async fn a_double_click_opens_a_tab(cx: &mut TestAppContext) {
         });
         click_at(cx, window, position, 1);
         assert_eq!(label(cx, window, "details-of"), "web");
-        assert_eq!(label(cx, window, "pod-count"), "2", "next to the list");
+        assert_eq!(label(cx, window, "count"), "2", "next to the list");
         if is_right {
             let panel = with_window(cx, window, |window, _| {
                 window.find("details-of").bounds().left()
@@ -209,10 +209,10 @@ async fn a_double_click_opens_a_tab(cx: &mut TestAppContext) {
         click_at(cx, window, position, 2);
         assert_eq!(label(cx, window, "tab-web"), "web");
         assert_eq!(label(cx, window, "details-of"), "web");
-        assert_eq!(label(cx, window, "pod-count"), "", "it has the whole page");
+        assert_eq!(label(cx, window, "count"), "", "it has the whole page");
 
         // The next time, it goes back to the tab that is there.
-        click(cx, window, "tab-pods");
+        click(cx, window, "tab-list");
         cx.run_until_parked();
         assert_eq!(label(cx, window, "details-of"), "", "the panel is gone");
     }
@@ -230,18 +230,18 @@ async fn only_a_double_click_on_a_pod_opens_a_tab(cx: &mut TestAppContext) {
     let web = center(cx, 2);
     click_at(cx, window, web, 1);
     click_at(cx, window, web, 1);
-    assert_eq!(label(cx, window, "pod-count"), "2");
+    assert_eq!(label(cx, window, "count"), "2");
     let name = with_window(cx, window, |window, _| {
         window.find("details-of").bounds().center()
     });
     click_at(cx, window, name, 1);
     click_at(cx, window, name, 2);
-    assert_eq!(label(cx, window, "pod-count"), "2");
+    assert_eq!(label(cx, window, "count"), "2");
     // On a heading.
     let heading = center(cx, 0);
     click_at(cx, window, heading, 1);
     click_at(cx, window, heading, 2);
-    assert_eq!(label(cx, window, "pod-count"), "2");
+    assert_eq!(label(cx, window, "count"), "2");
     assert_eq!(label(cx, window, "tab-web"), "");
 }
 
@@ -258,11 +258,11 @@ async fn a_click_with_the_modifier_opens_a_tab_in_the_background(cx: &mut TestAp
     let (server, window) = open_cluster(cx).await;
     click_with_modifier(cx, window, 2);
     assert_eq!(label(cx, window, "tab-web"), "web");
-    assert_eq!(label(cx, window, "pod-count"), "2", "the list stays");
+    assert_eq!(label(cx, window, "count"), "2", "the list stays");
     assert_eq!(label(cx, window, "details-of"), "", "without a panel");
     click_with_modifier(cx, window, 1);
     assert_eq!(label(cx, window, "tab-api"), "api");
-    assert_eq!(label(cx, window, "pod-count"), "2");
+    assert_eq!(label(cx, window, "count"), "2");
 
     // It already follows its pod, before anyone looked at it.
     server.put_pod("shop", "web", CRASHING);
@@ -284,7 +284,7 @@ async fn a_double_click_with_the_modifier_opens_one_tab(cx: &mut TestAppContext)
     assert_eq!(label(cx, window, "tab-web"), "web");
     click_at(cx, window, position, 2);
     assert_eq!(label(cx, window, "tab-api"), "");
-    assert_eq!(label(cx, window, "pod-count"), "2");
+    assert_eq!(label(cx, window, "count"), "2");
 }
 
 #[gpui_kit::test]
@@ -303,13 +303,13 @@ async fn a_pod_never_has_two_tabs(cx: &mut TestAppContext) {
     press(cx, window, &["ctrl-tab"]);
     assert_eq!(label(cx, window, "details-of"), "api");
     press(cx, window, &["ctrl-tab"]);
-    assert_eq!(label(cx, window, "pod-count"), "2");
+    assert_eq!(label(cx, window, "count"), "2");
     press(cx, window, &["ctrl-shift-tab"]);
     assert_eq!(label(cx, window, "details-of"), "api");
 
     // What the keyboard sends for ] and [ with Shift. They also work in text.
     press(cx, window, &["secondary-}"]);
-    assert_eq!(label(cx, window, "pod-count"), "2");
+    assert_eq!(label(cx, window, "count"), "2");
     click(cx, window, "filter");
     press(cx, window, &["secondary-{"]);
     assert_eq!(label(cx, window, "details-of"), "api");
@@ -324,7 +324,7 @@ async fn closing_goes_from_tab_to_tab_to_workspace(cx: &mut TestAppContext) {
         cx.run_until_parked();
         click(cx, window, "open-in-tab");
         cx.run_until_parked();
-        click(cx, window, "tab-pods");
+        click(cx, window, "tab-list");
         cx.run_until_parked();
     }
     click(cx, window, "tab-web");
@@ -333,8 +333,8 @@ async fn closing_goes_from_tab_to_tab_to_workspace(cx: &mut TestAppContext) {
     assert_eq!(label(cx, window, "tab-web"), "");
     assert_eq!(label(cx, window, "details-of"), "api");
     press(cx, window, &[close]);
-    assert_eq!(label(cx, window, "tab-pods"), "", "no tabs, no bar");
-    assert_eq!(label(cx, window, "pod-count"), "2");
+    assert_eq!(label(cx, window, "tab-list"), "", "no tabs, no bar");
+    assert_eq!(label(cx, window, "count"), "2");
     press(cx, window, &["enter"]);
     assert_eq!(
         label(cx, window, "details-of"),
@@ -342,11 +342,7 @@ async fn closing_goes_from_tab_to_tab_to_workspace(cx: &mut TestAppContext) {
         "the list has the focus, and the same pod selected"
     );
     press(cx, window, &[close]);
-    assert_eq!(
-        label(cx, window, "pod-count"),
-        "",
-        "the workspace is closed"
-    );
+    assert_eq!(label(cx, window, "count"), "", "the workspace is closed");
 }
 
 #[gpui_kit::test]
@@ -379,7 +375,7 @@ async fn details_show_cpu_and_memory(cx: &mut TestAppContext) {
     server.set_usage("shop", "api", "250m", "64Mi");
     let window = open(cx, contexts(&server.url)).await;
     click(cx, window, "context-kind-dev");
-    wait_for_label(cx, window, "pod-count", "2");
+    wait_for_label(cx, window, "count", "2");
 
     click(cx, window, ("row", 1_usize));
     wait_for_label(cx, window, "details-cpu", "0.25 cores");

@@ -29,7 +29,7 @@ async fn yaml_hides_values_and_stays_current(cx: &mut TestAppContext) {
     server.put_pod_with_spec("shop", "web", SPEC, PENDING);
     let window = open(cx, contexts(&server.url)).await;
     click(cx, window, "context-kind-dev");
-    wait_for_label(cx, window, "pod-count", "1");
+    wait_for_label(cx, window, "count", "1");
     click(cx, window, ("row", 1_usize));
     wait_for_label(cx, window, "details-status", "");
     click(cx, window, "YAML");

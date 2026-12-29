@@ -18,7 +18,7 @@ use kube::Client;
 
 use crate::{
     Contexts, Error, LogSource, LogStream, Manifest, PodDetails, PodEvent, PodUsage, PodWatch,
-    Result, Watch, logs, shell_path::ShellPath, usage, watch,
+    ResourceKind, ResourceRow, Result, Watch, kinds, logs, shell_path::ShellPath, usage, watch,
 };
 
 /// How long each step of a connection may take.
@@ -140,6 +140,26 @@ impl Backend {
             name,
             self.list_limit(cluster),
         )
+    }
+
+    /// Finds every kind of resource that the cluster can list.
+    pub fn discover(&self, cluster: &Cluster) -> BackendTask<Vec<ResourceKind>> {
+        let (client, limit) = (cluster.client.clone(), self.list_limit(cluster));
+        self.spawn(async move {
+            let kinds = timeout(limit, kinds::discover(client)).await;
+            kinds.unwrap_or(Err(Error::ServerTimeout(limit)))
+        })
+    }
+
+    /// Follows the resources of a kind, in one namespace or in all of them.
+    pub fn watch_resources(
+        &self,
+        cluster: &Cluster,
+        kind: &ResourceKind,
+        namespace: Option<&str>,
+    ) -> Watch<ResourceRow> {
+        let (client, limit) = (cluster.client.clone(), self.list_limit(cluster));
+        watch::resources(&self.runtime, client, kind, namespace, limit)
     }
 
     /// Follows how Kubernetes stores one pod. The list is empty when the pod

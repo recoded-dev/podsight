@@ -5,6 +5,8 @@ mod cluster_picker;
 mod cluster_view;
 mod event_row;
 mod explanation_box;
+mod item;
+mod kind_groups;
 mod list_view;
 mod log_view;
 mod menu;

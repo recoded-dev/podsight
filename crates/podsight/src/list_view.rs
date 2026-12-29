@@ -19,9 +19,12 @@ use gpui_kit::{
     prelude::*,
     px, rems,
 };
-use podsight_core::{Backend, Cluster, PodList, PodRow, PodUsage, WatchState, WatchedList};
+use podsight_core::{
+    Backend, Cluster, PodRow, PodUsage, ResourceKind, Watch, WatchState, WatchedList,
+};
 
 use crate::{
+    item::Item,
     namespace_picker::NamespacePicker,
     pod_view::{PodView, PodViewEvent},
     resource_table::{Clicked, Grouping, ResourceTable, Sorted},
@@ -31,13 +34,13 @@ use crate::{
 /// Ages and health depend on the time, not only on what the cluster sends.
 const TICK: Duration = Duration::from_secs(30);
 
-/// A page with a list, and the details of one item next to it.
+/// A page with all resources of one kind, and the details of one next to them.
 pub struct ListView {
+    kind: ResourceKind,
     backend: Rc<Backend>,
     cluster: Cluster,
     namespaces: Entity<NamespacePicker>,
-    /// The pods of each chosen namespace, or of all of them under `None`.
-    /// Dropping one stops watching it.
+    /// The items in each chosen namespace, or in all of them under `None`.
     watched: BTreeMap<Option<String>, Watched>,
     /// Of all watches together.
     state: WatchState,
@@ -48,9 +51,9 @@ pub struct ListView {
     selected: usize,
     table: Entity<TableState<ResourceTable>>,
     has_resized_columns: bool,
-    /// The pod in the panel next to the list.
+    /// The item in the panel next to the list.
     details: Option<Details>,
-    /// The pod that the last press of the mouse was on. Pressing again right
+    /// The item that the last press of the mouse was on. Pressing again right
     /// after it is a double-click.
     clicked: Option<Clicked>,
     panels: Entity<ResizableState>,
@@ -64,10 +67,13 @@ struct Details {
 }
 
 struct Watched {
-    list: PodList,
+    items: Vec<Item>,
+    state: WatchState,
     usage: WatchedList<PodUsage>,
-    _watching: Task<()>,
-    _measuring: Task<()>,
+    /// Dropping these stops watching. There are none while another page is on
+    /// screen.
+    _watching: Option<Task<()>>,
+    _measuring: Option<Task<()>>,
 }
 
 pub enum ListEvent {
@@ -83,6 +89,7 @@ impl EventEmitter<ListEvent> for ListView {}
 
 impl ListView {
     pub fn new(
+        kind: ResourceKind,
         backend: Rc<Backend>,
         cluster: Cluster,
         namespaces: Entity<NamespacePicker>,
@@ -90,13 +97,14 @@ impl ListView {
         cx: &mut Context<Self>,
     ) -> Self {
         let table = cx.new(|cx| {
-            TableState::new(ResourceTable::new(), window, cx)
+            TableState::new(ResourceTable::new(kind.clone()), window, cx)
                 .loop_selection(false)
                 .col_movable(false)
                 .col_selectable(false)
                 .select_on_modifier_click(false)
         });
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter pods"));
+        let filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder(format!("Filter {}", kind.noun())));
         let subscriptions = [
             cx.subscribe(&filter, |this, filter, event, cx| {
                 if let InputEvent::Change = event {
@@ -126,10 +134,13 @@ impl ListView {
                 },
             ),
             cx.subscribe_in(&table, window, |this, _, clicked: &Clicked, window, cx| {
+                let Some(pod) = clicked.item.pod() else {
+                    return;
+                };
                 if clicked.in_tab {
-                    cx.emit(ListEvent::OpenInBackground(clicked.pod.clone()));
+                    cx.emit(ListEvent::OpenInBackground(pod.clone()));
                 } else {
-                    this.open(&clicked.pod, window, cx);
+                    this.open(pod, window, cx);
                 }
                 this.clicked = Some(clicked.clone());
             }),
@@ -144,6 +155,7 @@ impl ListView {
             }),
         ];
         let mut this = Self {
+            kind,
             backend,
             cluster,
             namespaces,
@@ -187,9 +199,40 @@ impl ListView {
         self.details.as_ref().map(|details| &details.view)
     }
 
+    pub fn kind(&self) -> &ResourceKind {
+        &self.kind
+    }
+
     /// Another page or tab comes to the front.
     pub fn leave(&mut self) {
         self.clicked = None;
+    }
+
+    /// Stops watching, but remembers what is on the page.
+    pub fn pause(&mut self) {
+        for watched in self.watched.values_mut() {
+            watched._watching = None;
+            watched._measuring = None;
+        }
+    }
+
+    /// Watches again after a pause. The old items stay until the new ones are
+    /// there.
+    pub fn resume(&mut self, cx: &mut Context<Self>) {
+        let places: Vec<_> = self.watched.keys().cloned().collect();
+        for place in places {
+            let new = self.watch(place.clone(), cx);
+            if let Some(watched) = self.watched.get_mut(&place) {
+                let items = std::mem::take(&mut watched.items);
+                *watched = Watched { items, ..new };
+            }
+        }
+        self.watch_chosen(cx);
+        self.show(cx);
+    }
+
+    fn is_about_pods(&self) -> bool {
+        self.kind == ResourceKind::pod()
     }
 
     /// Shows what is in the chosen namespaces, or in all if there are none. The
@@ -197,7 +240,7 @@ impl ListView {
     pub fn watch_chosen(&mut self, cx: &mut Context<Self>) {
         let chosen = self.namespaces.read(cx).chosen(cx);
         let has_one = chosen.len() == 1;
-        let places: Vec<_> = if chosen.is_empty() {
+        let places: Vec<_> = if chosen.is_empty() || !self.kind.is_namespaced {
             vec![None]
         } else {
             chosen.iter().cloned().map(Some).collect()
@@ -209,7 +252,8 @@ impl ListView {
         if has_one {
             self.update_table(cx, |table| {
                 if table.grouping() == Grouping::Namespace {
-                    table.set_grouping(Grouping::Health);
+                    let usual = table.groupings(false)[0];
+                    table.set_grouping(usual);
                 }
             });
         }
@@ -226,15 +270,12 @@ impl ListView {
     }
 
     fn watch(&self, place: Option<String>, cx: &Context<Self>) -> Watched {
-        let mut pods = self.backend.watch_pods(&self.cluster, place.as_deref());
-        let mut usage = self.backend.watch_usage(&self.cluster, place.as_deref());
-        let measured = place.clone();
-        Watched {
-            usage: WatchedList {
-                items: Vec::new(),
-                state: WatchState::Loading,
-            },
-            _measuring: cx.spawn(async move |this, cx| {
+        let (backend, cluster, namespace) = (&self.backend, &self.cluster, place.as_deref());
+        let (watching, measuring) = if self.is_about_pods() {
+            let pods = backend.watch_pods(cluster, namespace);
+            let mut usage = backend.watch_usage(cluster, namespace);
+            let measured = place.clone();
+            let measuring = cx.spawn(async move |this, cx| {
                 while let Some(list) = usage.next().await {
                     let update = this.update(cx, |this, cx| {
                         if let Some(watched) = this.watched.get_mut(&measured) {
@@ -246,40 +287,43 @@ impl ListView {
                         return;
                     }
                 }
-            }),
-            list: PodList {
+            });
+            (follow(place, pods, Item::Pod, cx), Some(measuring))
+        } else {
+            let items = backend.watch_resources(cluster, &self.kind, namespace);
+            (follow(place, items, Item::Other, cx), None)
+        };
+        Watched {
+            items: Vec::new(),
+            state: WatchState::Loading,
+            usage: WatchedList {
                 items: Vec::new(),
                 state: WatchState::Loading,
             },
-            _watching: cx.spawn(async move |this, cx| {
-                while let Some(list) = pods.next().await {
-                    let update = this.update(cx, |this, cx| {
-                        if let Some(watched) = this.watched.get_mut(&place) {
-                            watched.list = list;
-                            this.show(cx);
-                        }
-                    });
-                    if update.is_err() {
-                        return;
-                    }
-                }
-            }),
+            _watching: Some(watching),
+            _measuring: measuring,
         }
     }
 
     fn show(&mut self, cx: &mut Context<Self>) {
-        let list = PodList::combine(self.watched.values().map(|watched| &watched.list));
-        self.state = list.state;
+        let watched = self.watched.values();
+        self.state = WatchState::combine(watched.clone().map(|watched| &watched.state));
+        let items: Vec<_> = watched.flat_map(|watched| watched.items.clone()).collect();
         self.count = match self.state {
-            WatchState::Live | WatchState::Incomplete { .. } => Some(list.items.len()),
-            WatchState::Loading => None,
-            // The last known pods.
-            _ if !list.items.is_empty() => Some(list.items.len()),
+            WatchState::Live | WatchState::Incomplete { .. } => Some(items.len()),
+            // What was there before a pause.
+            WatchState::Loading => self.count,
+            // The last known ones.
+            _ if !items.is_empty() => Some(items.len()),
             _ => self.count,
         };
-        let is_loading = self.state == WatchState::Loading && list.items.is_empty();
+        let is_loading = self.state == WatchState::Loading && items.is_empty();
         let empty_message = match self.count {
-            Some(_) => format!("No pods in {}.", self.namespaces.read(cx).place(cx)).into(),
+            Some(_) if self.kind.is_namespaced => {
+                let place = self.namespaces.read(cx).place(cx);
+                format!("No {} in {place}.", self.kind.noun()).into()
+            }
+            Some(_) => format!("No {} in this cluster.", self.kind.noun()).into(),
             None => SharedString::default(),
         };
         self.table.update(cx, |table, _| {
@@ -287,7 +331,7 @@ impl ListView {
             delegate.is_loading = is_loading;
             delegate.empty_message = empty_message;
         });
-        self.update_table(cx, |table| table.set_pods(list.items));
+        self.update_table(cx, |table| table.set_items(items));
     }
 
     fn show_usage(&mut self, cx: &mut Context<Self>) {
@@ -417,7 +461,8 @@ impl ListView {
     pub fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let table = self.table.read(cx);
         let row = table.selected_row();
-        if let Some(pod) = row.and_then(|row| table.delegate().pod(row)).cloned() {
+        let item = row.and_then(|row| table.delegate().item(row));
+        if let Some(pod) = item.and_then(Item::pod).cloned() {
             self.open(&pod, window, cx);
         }
     }
@@ -437,6 +482,7 @@ impl ListView {
             _ => total.to_string(),
         });
         let has_many_namespaces = self.namespaces.read(cx).chosen(cx).len() != 1;
+        let groupings = table.groupings(has_many_namespaces);
         let this = cx.weak_entity();
         div()
             .h_flex()
@@ -444,43 +490,39 @@ impl ListView {
             .h_12()
             .px_2()
             .gap_2()
-            .child(div().font_semibold().child("Pods"))
+            .child(div().font_semibold().child(self.kind.title()))
             .children(count.map(|count| {
                 div()
-                    .id("pod-count")
+                    .id("count")
                     .test_support()
                     .aria_label(count.clone())
                     .text_color(cx.theme().muted_foreground)
                     .child(count)
             }))
             .child(div().flex_1())
-            .child(self.namespaces.clone())
-            .child(
+            .children(self.kind.is_namespaced.then(|| self.namespaces.clone()))
+            .children((groupings.len() > 1).then(|| {
                 Button::new("group-by")
                     .outline()
                     .small()
                     .label(format!("Group by: {}", grouping.name()))
                     .dropdown_caret(true)
                     .dropdown_menu(move |menu, _, _| {
-                        Grouping::ALL
-                            .into_iter()
-                            .filter(|option| has_many_namespaces || *option != Grouping::Namespace)
-                            .fold(menu, |menu, option| {
-                                let this = this.clone();
-                                let item = PopupMenuItem::new(option.name())
-                                    .checked(option == grouping)
-                                    .on_click(move |_, _, cx| {
-                                        this.update(cx, |this, cx| {
-                                            this.update_table(cx, |table| {
-                                                table.set_grouping(option)
-                                            });
-                                        })
-                                        .ok();
-                                    });
-                                menu.item(item)
-                            })
-                    }),
-            )
+                        groupings.iter().fold(menu, |menu, option| {
+                            let option = *option;
+                            let this = this.clone();
+                            let item = PopupMenuItem::new(option.name())
+                                .checked(option == grouping)
+                                .on_click(move |_, _, cx| {
+                                    this.update(cx, |this, cx| {
+                                        this.update_table(cx, |table| table.set_grouping(option));
+                                    })
+                                    .ok();
+                                });
+                            menu.item(item)
+                        })
+                    })
+            }))
             .child(
                 // Gives way first when the window is narrow.
                 div().w(rems(14.)).min_w(rems(8.)).child(
@@ -493,7 +535,7 @@ impl ListView {
             )
     }
 
-    /// Says what is wrong, and whether the pods on screen can be trusted.
+    /// Says what is wrong, and whether the items on screen can be trusted.
     fn problem(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let (message, is_final) = match &self.state {
             WatchState::Loading | WatchState::Live => return None,
@@ -501,10 +543,11 @@ impl ListView {
             WatchState::Stopped { message } | WatchState::Incomplete { message } => (message, true),
         };
         let is_incomplete = matches!(self.state, WatchState::Incomplete { .. });
+        let noun = self.kind.noun();
         let title = match self.count {
-            _ if is_incomplete => "Some pods are missing or out of date",
-            Some(_) => "These pods may be out of date",
-            None => "The pods could not be loaded",
+            _ if is_incomplete => format!("Some {noun} are missing or out of date"),
+            Some(_) => format!("These {noun} may be out of date"),
+            None => format!("The {noun} could not be loaded"),
         };
         let message = SharedString::from(format!("Reason: {message}"));
         let (alert, color) = if is_final && !is_incomplete {
@@ -549,7 +592,7 @@ impl ListView {
             .size_full()
             .child(
                 DataTable::new(&self.table)
-                    .accessibility_label("Pods")
+                    .accessibility_label(self.kind.title())
                     .bordered(false),
             )
             .child(self.press_listener(cx));
@@ -592,4 +635,31 @@ impl Render for ListView {
             .children(self.problem(cx))
             .child(div().flex_1().min_h_0().child(self.list_and_details(cx)))
     }
+}
+
+/// Keeps the items of one place up to date, as long as the task exists.
+fn follow<T: Send + Sync + 'static>(
+    place: Option<String>,
+    mut watch: Watch<T>,
+    item: fn(Arc<T>) -> Item,
+    cx: &Context<ListView>,
+) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        while let Some(list) = watch.next().await {
+            let update = this.update(cx, |this, cx| {
+                let Some(watched) = this.watched.get_mut(&place) else {
+                    return;
+                };
+                // After a pause, old items are better than none.
+                if list.state == WatchState::Live || !list.items.is_empty() {
+                    watched.items = list.items.into_iter().map(item).collect();
+                }
+                watched.state = list.state;
+                this.show(cx);
+            });
+            if update.is_err() {
+                return;
+            }
+        }
+    })
 }

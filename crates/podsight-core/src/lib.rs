@@ -8,10 +8,13 @@ mod details;
 mod error;
 mod events;
 mod explain;
+mod kinds;
 mod logs;
 mod manifest;
 mod pods;
+mod resources;
 mod shell_path;
+mod table;
 mod usage;
 mod watch;
 
@@ -24,8 +27,11 @@ pub use details::{
 pub use error::{Error, Result};
 pub use events::{PodEvent, newest_first};
 pub use explain::{Explanation, explain};
+pub use kinds::ResourceKind;
 pub use logs::{LogLines, LogNews, LogSource, LogState, LogStream};
 pub use manifest::Manifest;
 pub use pods::{Health, PodRow};
-pub use usage::{PodUsage, Usage};
+pub use resources::{Cell, ResourceRow, duration};
+pub use table::TableColumn;
+pub use usage::{PodUsage, Usage, quantity};
 pub use watch::{PodList, PodWatch, Watch, WatchState, WatchedList};

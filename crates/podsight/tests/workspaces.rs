@@ -57,7 +57,7 @@ async fn workspaces_in_the_background_stay_current(cx: &mut TestAppContext) {
 
     click(cx, window, ("workspace", 0_usize));
     assert_eq!(cluster(cx, window), "kind-dev");
-    assert_eq!(label(cx, window, "pod-count"), "2");
+    assert_eq!(label(cx, window, "count"), "2");
 }
 
 #[gpui_kit::test]
@@ -69,12 +69,12 @@ async fn a_workspace_keeps_its_filter(cx: &mut TestAppContext) {
     click(cx, window, "filter");
     with_window(cx, window, |window, cx| window.input("web", cx));
     cx.run_until_parked();
-    assert_eq!(label(cx, window, "pod-count"), "1 of 2");
+    assert_eq!(label(cx, window, "count"), "1 of 2");
 
     press(cx, window, &["secondary-1"]);
-    assert_eq!(label(cx, window, "pod-count"), "0");
+    assert_eq!(label(cx, window, "count"), "0");
     press(cx, window, &["secondary-2"]);
-    assert_eq!(label(cx, window, "pod-count"), "1 of 2");
+    assert_eq!(label(cx, window, "count"), "1 of 2");
 }
 
 #[gpui_kit::test]

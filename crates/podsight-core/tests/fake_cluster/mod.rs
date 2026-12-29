@@ -53,6 +53,28 @@ struct State {
     is_down: bool,
     forbidden: Vec<String>,
     requests: Vec<String>,
+    /// The part after the path of each request.
+    queries: Vec<String>,
+    kinds: Vec<Resources>,
+    /// Knows only the way to find kinds from before Kubernetes 1.26.
+    is_old: bool,
+    /// How many rows a page of a table has at most.
+    page_size: Option<usize>,
+    /// Watches can't start from before this version anymore.
+    oldest: u64,
+}
+
+/// All resources of a kind that has nothing to do with pods.
+struct Resources {
+    group: String,
+    version: String,
+    plural: String,
+    name: String,
+    is_namespaced: bool,
+    /// What a table says about its columns.
+    columns: String,
+    /// The row of a table, by namespace and name.
+    rows: BTreeMap<(String, String), String>,
 }
 
 #[derive(Default)]
@@ -70,6 +92,8 @@ enum Kind {
     Pod,
     Namespace,
     Event,
+    /// The place in `State::kinds`.
+    Other(usize),
 }
 
 #[derive(Clone)]
@@ -108,6 +132,96 @@ impl FakeCluster {
     pub fn put_pod_with_spec(&self, namespace: &str, name: &str, spec: &str, status: &str) {
         self.shared
             .change(|state| state.put(namespace, name, spec, status));
+    }
+
+    /// Adds a kind of resource, such as `apps/v1`, `deployments` and
+    /// `Deployment`. Each column has a name and a type. A `+` before the name
+    /// means that `kubectl` only shows it with `-o wide`.
+    pub fn add_kind(
+        &self,
+        api_version: &str,
+        plural: &str,
+        name: &str,
+        is_namespaced: bool,
+        columns: &[(&str, &str)],
+    ) {
+        let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
+        let columns = columns.iter().map(|(name, kind)| {
+            let priority = u8::from(name.starts_with('+'));
+            let name = name.trim_start_matches('+');
+            format!(
+                r#"{{"name":"{name}","type":"{kind}","format":"","description":"","priority":{priority}}}"#
+            )
+        });
+        let kind = Resources {
+            group: group.to_owned(),
+            version: version.to_owned(),
+            plural: plural.to_owned(),
+            name: name.to_owned(),
+            is_namespaced,
+            columns: columns.collect::<Vec<_>>().join(","),
+            rows: BTreeMap::new(),
+        };
+        self.shared.change(|state| state.kinds.push(kind));
+    }
+
+    /// Creates or changes a resource of a kind from `add_kind`. `cells` is what
+    /// goes between the brackets, such as `"web",3`.
+    pub fn put(&self, plural: &str, namespace: &str, name: &str, cells: &str) {
+        self.shared.change(|state| {
+            let place = state.place_of(plural);
+            let version = state.version + 1;
+            let of = if namespace.is_empty() {
+                String::new()
+            } else {
+                format!(r#""namespace":"{namespace}","#)
+            };
+            let row = format!(
+                r#"{{"cells":[{cells}],"object":{{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1","metadata":{{"name":"{name}",{of}"uid":"uid-of-{name}","resourceVersion":"{version}","creationTimestamp":"2026-01-01T00:00:00Z"}}}}}}"#
+            );
+            let key = (namespace.to_owned(), name.to_owned());
+            let is_new = state.kinds[place].rows.insert(key, row.clone()).is_none();
+            let event = if is_new { "ADDED" } else { "MODIFIED" };
+            let table = table("", "null", &row);
+            state.record(Kind::Other(place), event, namespace, name, &table);
+        });
+    }
+
+    pub fn delete(&self, plural: &str, namespace: &str, name: &str) {
+        self.shared.change(|state| {
+            let place = state.place_of(plural);
+            let key = (namespace.to_owned(), name.to_owned());
+            if let Some(row) = state.kinds[place].rows.remove(&key) {
+                let table = table("", "null", &row);
+                state.record(Kind::Other(place), "DELETED", namespace, name, &table);
+            }
+        });
+    }
+
+    /// Tells everyone who watches this kind how far they are, and then forgets
+    /// everything from before.
+    pub fn forget_changes(&self, plural: &str) {
+        self.shared.change(|state| {
+            let place = state.place_of(plural);
+            let version = state.version + 1;
+            let row = r#"{"cells":[],"object":{"metadata":{}}}"#;
+            let table = table(&version.to_string(), "null", row);
+            state.record(Kind::Other(place), "BOOKMARK", "", "", &table);
+            state.oldest = state.version;
+        });
+    }
+
+    /// Ends all open watches, as Kubernetes does after a while.
+    pub fn end_watches(&self) {
+        self.shared.change(|state| state.generation += 1);
+    }
+
+    pub fn answer_like_old_kubernetes(&self) {
+        self.shared.change(|state| state.is_old = true);
+    }
+
+    pub fn set_page_size(&self, rows: usize) {
+        self.shared.change(|state| state.page_size = Some(rows));
     }
 
     pub fn delete_pod(&self, namespace: &str, name: &str) {
@@ -215,6 +329,14 @@ impl FakeCluster {
         self.shared.lock().requests.clone()
     }
 
+    /// What the requests for a path asked for, such as `limit=500`.
+    pub fn queries(&self, path: &str) -> Vec<String> {
+        let state = self.shared.lock();
+        let requests = state.requests.iter().zip(&state.queries);
+        let requests = requests.filter(|(requested, _)| *requested == path);
+        requests.map(|(_, query)| query.clone()).collect()
+    }
+
     /// Waits until this many requests have arrived.
     pub fn wait_for_requests(&self, count: usize) {
         let limit = Duration::from_secs(20);
@@ -228,7 +350,149 @@ impl FakeCluster {
     }
 }
 
+/// Without columns, it is part of a watch.
+fn table(version: &str, columns: &str, rows: &str) -> String {
+    format!(
+        r#"{{"kind":"Table","apiVersion":"meta.k8s.io/v1","metadata":{{"resourceVersion":"{version}"}},"columnDefinitions":{columns},"rows":[{rows}]}}"#
+    )
+}
+
 impl State {
+    fn place_of(&self, plural: &str) -> usize {
+        let place = self.kinds.iter().position(|kind| kind.plural == plural);
+        place.expect("call `add_kind` first")
+    }
+
+    /// The kind that a path is about, and the namespace if it is limited to one.
+    fn find_kind<'a>(&self, path: &'a str) -> Option<(usize, Option<&'a str>)> {
+        self.kinds.iter().enumerate().find_map(|(place, kind)| {
+            let Resources {
+                group,
+                version,
+                plural,
+                ..
+            } = kind;
+            let start = if group.is_empty() {
+                format!("/api/{version}/")
+            } else {
+                format!("/apis/{group}/{version}/")
+            };
+            let rest = path.strip_prefix(&start)?;
+            if rest == plural {
+                return Some((place, None));
+            }
+            let (namespace, rest) = rest.strip_prefix("namespaces/")?.split_once('/')?;
+            (rest == plural).then_some((place, Some(namespace)))
+        })
+    }
+
+    fn answer_table(&self, place: usize, namespace: Option<&str>, query: &str) -> String {
+        let kind = &self.kinds[place];
+        let start = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("continue=")?.parse().ok())
+            .unwrap_or(0);
+        let rows = kind.rows.iter();
+        let rows = rows.filter(|((of, _), _)| namespace.is_none_or(|namespace| namespace == of));
+        let rows: Vec<_> = rows.map(|(_, row)| row.as_str()).collect();
+        let end = rows.len().min(start + self.page_size.unwrap_or(rows.len()));
+        let version = if end < rows.len() {
+            format!(r#"{}","continue":"{end}"#, self.version)
+        } else {
+            self.version.to_string()
+        };
+        let columns = format!("[{}]", kind.columns);
+        table(&version, &columns, &rows[start..end].join(","))
+    }
+
+    /// Which kinds there are, if a path asks for that.
+    fn answer_discovery(&self, path: &str) -> Option<String> {
+        const ALL: &str = r#"["get","list","watch"]"#;
+        let mut kinds = vec![
+            ("", "v1", "pods", "Pod", true, ALL),
+            ("", "v1", "events", "Event", true, ALL),
+            ("events.k8s.io", "v1", "events", "Event", true, ALL),
+            (
+                "metrics.k8s.io",
+                "v1beta1",
+                "pods",
+                "PodMetrics",
+                true,
+                r#"["get","list"]"#,
+            ),
+        ];
+        kinds.extend(self.kinds.iter().map(|kind| {
+            let is_namespaced = kind.is_namespaced;
+            (
+                &*kind.group,
+                &*kind.version,
+                &*kind.plural,
+                &*kind.name,
+                is_namespaced,
+                ALL,
+            )
+        }));
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
+        for kind in kinds {
+            groups.entry((kind.0, kind.1)).or_default().push(kind);
+        }
+        let is_core = path == "/api";
+        if (is_core || path == "/apis") && !self.is_old {
+            let groups = groups
+                .iter()
+                .filter(|((group, _), _)| group.is_empty() == is_core)
+                .map(|((group, version), kinds)| {
+                    let kinds = kinds.iter().map(|(_, _, plural, name, is_namespaced, verbs)| {
+                        let scope = if *is_namespaced { "Namespaced" } else { "Cluster" };
+                        format!(
+                            r#"{{"resource":"{plural}","responseKind":{{"group":"{group}","version":"{version}","kind":"{name}"}},"scope":"{scope}","verbs":{verbs}}}"#
+                        )
+                    });
+                    format!(
+                        r#"{{"metadata":{{"name":"{group}"}},"versions":[{{"version":"{version}","resources":[{}]}}]}}"#,
+                        kinds.collect::<Vec<_>>().join(",")
+                    )
+                });
+            return Some(format!(
+                r#"{{"kind":"APIGroupDiscoveryList","apiVersion":"apidiscovery.k8s.io/v2","metadata":{{}},"items":[{}]}}"#,
+                groups.collect::<Vec<_>>().join(",")
+            ));
+        }
+        if is_core {
+            let answer =
+                r#"{"kind":"APIVersions","versions":["v1"],"serverAddressByClientCIDRs":[]}"#;
+            return Some(answer.to_owned());
+        }
+        if path == "/apis" {
+            let groups = groups.keys().filter(|(group, _)| !group.is_empty());
+            let groups = groups.map(|(group, version)| {
+                let version =
+                    format!(r#"{{"groupVersion":"{group}/{version}","version":"{version}"}}"#);
+                format!(
+                    r#"{{"name":"{group}","versions":[{version}],"preferredVersion":{version}}}"#
+                )
+            });
+            return Some(format!(
+                r#"{{"kind":"APIGroupList","apiVersion":"v1","groups":[{}]}}"#,
+                groups.collect::<Vec<_>>().join(",")
+            ));
+        }
+        let api_version = path
+            .strip_prefix("/apis/")
+            .or_else(|| path.strip_prefix("/api/"))?;
+        let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
+        let kinds = groups.get(&(group, version))?;
+        let kinds = kinds.iter().map(|(_, _, plural, name, is_namespaced, verbs)| {
+            format!(
+                r#"{{"name":"{plural}","singularName":"","namespaced":{is_namespaced},"kind":"{name}","verbs":{verbs}}}"#
+            )
+        });
+        Some(format!(
+            r#"{{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"{api_version}","resources":[{}]}}"#,
+            kinds.collect::<Vec<_>>().join(",")
+        ))
+    }
+
     /// `rest` is `pods`, `namespaces/shop/pods` or `namespaces/shop/pods/web`.
     fn answer_usage(&self, rest: &str) -> (&'static str, String) {
         let Some(usage) = &self.usage else {
@@ -324,11 +588,10 @@ impl Shared {
     fn answer(&self, mut stream: TcpStream) -> std::io::Result<()> {
         let mut lines = BufReader::new(stream.try_clone()?).lines();
         let request = lines.next().transpose()?.unwrap_or_default();
-        while lines
-            .next()
-            .transpose()?
-            .is_some_and(|line| !line.is_empty())
-        {}
+        let mut wants_table = false;
+        while let Some(line) = lines.next().transpose()?.filter(|line| !line.is_empty()) {
+            wants_table |= line.contains("as=Table");
+        }
         let target = request.split(' ').nth(1).unwrap_or_default();
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
 
@@ -337,6 +600,7 @@ impl Shared {
             return Ok(());
         }
         state.requests.push(path.to_owned());
+        state.queries.push(query.to_owned());
         self.changed.notify_all();
         if state.forbidden.iter().any(|forbidden| forbidden == path) {
             drop(state);
@@ -363,7 +627,17 @@ impl Shared {
         if let (Some(namespace), Some(pod)) = (namespace, log_of) {
             return self.answer_log(state, stream, namespace, pod, query);
         }
+        if let Some(answer) = state.answer_discovery(path) {
+            drop(state);
+            return respond(&mut stream, "200 OK", &answer);
+        }
+        let other = state.find_kind(path);
+        let namespace = other.map_or(namespace, |(_, namespace)| namespace);
         let kind = match path {
+            _ if let Some((place, _)) = other => {
+                assert!(wants_table, "PodSight only asks for tables of other kinds");
+                Kind::Other(place)
+            }
             "/api/v1/namespaces" => Kind::Namespace,
             "/api/v1/pods" => Kind::Pod,
             _ if resource == Some("pods") => Kind::Pod,
@@ -383,6 +657,11 @@ impl Shared {
             namespace.is_none_or(|namespace| namespace == in_namespace)
                 && selector.is_none_or(|selector| selector == selected_by)
         };
+        if let (Kind::Other(place), false) = (kind, query.contains("watch=true")) {
+            let table = state.answer_table(place, namespace, query);
+            drop(state);
+            return respond(&mut stream, "200 OK", &table);
+        }
         if !query.contains("watch=true") {
             let (name, items): (_, Vec<_>) = match kind {
                 Kind::Event => {
@@ -396,6 +675,7 @@ impl Shared {
                     let pods = pods.filter(|((namespace, name), _)| is_included(namespace, name));
                     ("Pod", pods.map(|(_, pod)| pod.clone()).collect())
                 }
+                Kind::Other(_) => unreachable!("answered above"),
             };
             let body = format!(
                 r#"{{"kind":"{name}List","apiVersion":"v1","metadata":{{"resourceVersion":"{}"}},"items":[{}]}}"#,
@@ -414,13 +694,23 @@ impl Shared {
             stream,
             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n"
         )?;
+        if seen < state.oldest && matches!(kind, Kind::Other(_)) {
+            drop(state);
+            return writeln!(
+                stream,
+                r#"{{"type":"ERROR","object":{{"kind":"Status","status":"Failure","message":"too old resource version","reason":"Expired","code":410}}}}"#
+            );
+        }
         let generation = state.generation;
         while state.generation == generation {
             let news: Vec<_> = state
                 .changes
                 .iter()
                 .filter(|change| change.kind == kind && change.version > seen)
-                .filter(|change| is_included(&change.namespace, &change.selected_by))
+                .filter(|change| {
+                    change.event.contains("BOOKMARK")
+                        || is_included(&change.namespace, &change.selected_by)
+                })
                 .map(|change| change.event.clone())
                 .collect();
             seen = state.version;

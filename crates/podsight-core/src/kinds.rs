@@ -1,0 +1,213 @@
+//! Which kinds of resources a cluster has, also those that this version of
+//! PodSight has never heard of.
+
+use kube::{
+    Client,
+    core::ApiResource,
+    discovery::{self, ApiGroup, Discovery, Scope, verbs},
+};
+
+use crate::Result;
+
+/// The groups that are part of Kubernetes. Everything else was added to the
+/// cluster by someone.
+const BUILT_IN: [&str; 25] = [
+    "",
+    "admissionregistration.k8s.io",
+    "apiextensions.k8s.io",
+    "apiregistration.k8s.io",
+    "apps",
+    "authentication.k8s.io",
+    "authorization.k8s.io",
+    "autoscaling",
+    "batch",
+    "certificates.k8s.io",
+    "coordination.k8s.io",
+    "discovery.k8s.io",
+    "events.k8s.io",
+    "extensions",
+    "flowcontrol.apiserver.k8s.io",
+    "internal.apiserver.k8s.io",
+    "metrics.k8s.io",
+    "networking.k8s.io",
+    "node.k8s.io",
+    "policy",
+    "rbac.authorization.k8s.io",
+    "resource.k8s.io",
+    "scheduling.k8s.io",
+    "storage.k8s.io",
+    "storagemigration.k8s.io",
+];
+
+/// A kind of resource, such as Deployment.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ResourceKind {
+    /// Empty for the oldest kinds, such as Pod and Service.
+    pub group: String,
+    pub version: String,
+    /// As in the address of the API: `deployments`.
+    pub plural: String,
+    /// As in YAML: `Deployment`.
+    pub name: String,
+    /// Whether it lives in a namespace. A Node, for example, does not.
+    pub is_namespaced: bool,
+}
+
+impl ResourceKind {
+    pub fn new(group: &str, version: &str, plural: &str, name: &str, is_namespaced: bool) -> Self {
+        Self {
+            group: group.to_owned(),
+            version: version.to_owned(),
+            plural: plural.to_owned(),
+            name: name.to_owned(),
+            is_namespaced,
+        }
+    }
+
+    pub fn pod() -> Self {
+        Self::new("", "v1", "pods", "Pod", true)
+    }
+
+    /// Unique in a cluster, and the same after an upgrade to a new version:
+    /// `deployments.apps`, or only `pods`.
+    pub fn key(&self) -> String {
+        if self.group.is_empty() {
+            self.plural.clone()
+        } else {
+            format!("{}.{}", self.plural, self.group)
+        }
+    }
+
+    /// For titles: `Deployments`, `Ingresses` or `NetworkPolicies`.
+    pub fn title(&self) -> String {
+        let name = self.name.to_lowercase();
+        if let Some(ending) = self.plural.strip_prefix(&name) {
+            format!("{}{ending}", self.name)
+        } else if let (Some(stem), true) =
+            (self.name.strip_suffix('y'), self.plural.ends_with("ies"))
+        {
+            format!("{stem}ies")
+        } else {
+            self.name.clone()
+        }
+    }
+
+    /// Several of them in a sentence. Names of several words stay as they are
+    /// in the documentation: `services`, but `ConfigMaps`.
+    pub fn noun(&self) -> String {
+        self.in_sentence(self.title())
+    }
+
+    /// One of them in a sentence.
+    pub fn singular(&self) -> String {
+        self.in_sentence(self.name.clone())
+    }
+
+    fn in_sentence(&self, name: String) -> String {
+        let is_word = !self.name.chars().skip(1).any(char::is_uppercase);
+        if is_word && !self.is_custom() {
+            name.to_lowercase()
+        } else {
+            name
+        }
+    }
+
+    /// Whether someone added it to the cluster.
+    pub fn is_custom(&self) -> bool {
+        !BUILT_IN.contains(&self.group.as_str())
+    }
+
+    pub(crate) fn api(&self) -> ApiResource {
+        let api_version = if self.group.is_empty() {
+            self.version.clone()
+        } else {
+            format!("{}/{}", self.group, self.version)
+        };
+        ApiResource {
+            group: self.group.clone(),
+            version: self.version.clone(),
+            api_version,
+            kind: self.name.clone(),
+            plural: self.plural.clone(),
+        }
+    }
+}
+
+/// Finds all kinds that can be listed and followed, sorted by name.
+pub(crate) async fn discover(client: Client) -> Result<Vec<ResourceKind>> {
+    let mut kinds: Vec<_> = match Discovery::new(client.clone()).run_aggregated().await {
+        Ok(found) if found.groups().next().is_some() => found.groups().flat_map(kinds_in).collect(),
+        // Before Kubernetes 1.26, the answer has another form, which kube-rs
+        // reads as an empty one. Then each group has to be asked for. Skip those
+        // that don't answer: an add-on that is down should not hide the rest.
+        _ => {
+            let mut kinds = kinds_in(&discovery::group(&client, ApiGroup::CORE_GROUP).await?);
+            for group in client.list_api_groups().await?.groups {
+                match discovery::group(&client, &group.name).await {
+                    Ok(group) => kinds.extend(kinds_in(&group)),
+                    Err(error) => tracing::warn!(%error, group.name, "a group did not answer"),
+                }
+            }
+            kinds
+        }
+    };
+    // Events are in two groups. They are the same ones.
+    kinds.retain(|kind| kind.group != "events.k8s.io");
+    kinds.sort_by(|a, b| (&a.name, &a.group).cmp(&(&b.name, &b.group)));
+    Ok(kinds)
+}
+
+fn kinds_in(group: &ApiGroup) -> Vec<ResourceKind> {
+    let resources = group.resources_by_stability().into_iter();
+    resources
+        .filter(|(_, can)| {
+            can.supports_operation(verbs::LIST) && can.supports_operation(verbs::WATCH)
+        })
+        .map(|(kind, can)| ResourceKind {
+            group: kind.group,
+            version: kind.version,
+            plural: kind.plural,
+            name: kind.kind,
+            is_namespaced: can.scope == Scope::Namespaced,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_are_plural() {
+        for (name, plural, title) in [
+            ("Deployment", "deployments", "Deployments"),
+            ("Ingress", "ingresses", "Ingresses"),
+            ("NetworkPolicy", "networkpolicies", "NetworkPolicies"),
+            ("Endpoints", "endpoints", "Endpoints"),
+            ("Mouse", "mice", "Mouse"),
+        ] {
+            let kind = ResourceKind::new("", "v1", plural, name, true);
+            assert_eq!(kind.title(), title);
+        }
+    }
+
+    #[test]
+    fn names_fit_in_a_sentence() {
+        assert_eq!(ResourceKind::pod().noun(), "pods");
+        assert_eq!(ResourceKind::pod().singular(), "pod");
+        let kind = ResourceKind::new("", "v1", "configmaps", "ConfigMap", true);
+        assert_eq!(kind.noun(), "ConfigMaps");
+        let kind = ResourceKind::new("example.com", "v1", "widgets", "Widget", true);
+        assert_eq!(kind.noun(), "Widgets");
+    }
+
+    #[test]
+    fn a_kind_is_custom_when_kubernetes_does_not_have_it() {
+        let is_custom = |group| ResourceKind::new(group, "v1", "a", "A", true).is_custom();
+        assert!(!is_custom(""));
+        assert!(!is_custom("networking.k8s.io"));
+        assert!(is_custom("cert-manager.io"));
+        // Made by the Kubernetes project, but not part of it.
+        assert!(is_custom("gateway.networking.k8s.io"));
+    }
+}

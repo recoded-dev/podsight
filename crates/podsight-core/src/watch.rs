@@ -1,6 +1,6 @@
-use std::{collections::BTreeMap, fmt::Debug, pin::pin, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, fmt::Debug, sync::Arc, time::Duration};
 
-use futures_util::StreamExt;
+use futures_util::{StreamExt, TryStreamExt, stream::BoxStream};
 use k8s_openapi::{
     api::core::v1::{self as api, Namespace, Pod},
     serde::de::DeserializeOwned,
@@ -17,12 +17,15 @@ use tokio::{
     time::{Instant, sleep, timeout_at},
 };
 
-use crate::{Error, Manifest, PodDetails, PodEvent, PodRow};
+use crate::{
+    Error, Manifest, PodDetails, PodEvent, PodRow, ResourceKind, ResourceRow, Result,
+    table::{self, TableRow},
+};
 
 /// How long a watch request stays open before kube-rs starts the next one.
 /// A connection that dies silently, for example when the computer sleeps, is
 /// only noticed after this time. kube-rs would wait almost five minutes.
-const WATCH_SECONDS: u32 = 30;
+pub(crate) const WATCH_SECONDS: u32 = 30;
 /// The least time between two updates, so that a busy cluster causes at most
 /// ten redraws a second.
 pub(crate) const PACE: Duration = Duration::from_millis(100);
@@ -62,20 +65,13 @@ pub enum WatchState {
     },
 }
 
-impl<T> WatchedList<T> {
-    /// Kubernetes can list one namespace or all of them, but not a few. So
-    /// those are watched one by one, and this makes one list of them. Pass
-    /// them in the order of their namespaces, to keep the items sorted.
-    pub fn combine<'a>(lists: impl IntoIterator<Item = &'a Self>) -> Self
-    where
-        T: 'a,
-    {
-        let mut items = Vec::new();
+impl WatchState {
+    /// What several watches are together.
+    pub fn combine<'a>(states: impl IntoIterator<Item = &'a Self>) -> Self {
         let (mut is_loading, mut is_live) = (false, false);
         let (mut reconnecting, mut stopped) = (Vec::new(), Vec::new());
-        for list in lists {
-            items.extend(list.items.iter().cloned());
-            let (messages, message) = match &list.state {
+        for state in states {
+            let (messages, message) = match state {
                 WatchState::Loading => {
                     is_loading = true;
                     continue;
@@ -94,7 +90,7 @@ impl<T> WatchedList<T> {
                 messages.push(message.as_str());
             }
         }
-        let state = if is_loading {
+        if is_loading {
             WatchState::Loading
         } else if !reconnecting.is_empty() {
             WatchState::Reconnecting {
@@ -109,8 +105,24 @@ impl<T> WatchedList<T> {
             } else {
                 WatchState::Stopped { message }
             }
-        };
-        Self { items, state }
+        }
+    }
+}
+
+impl<T> WatchedList<T> {
+    /// Kubernetes can list one namespace or all of them, but not a few. So
+    /// those are watched one by one, and this makes one list of them. Pass
+    /// them in the order of their namespaces, to keep the items sorted.
+    pub fn combine<'a>(lists: impl IntoIterator<Item = &'a Self>) -> Self
+    where
+        T: 'a,
+    {
+        let lists: Vec<_> = lists.into_iter().collect();
+        let items = lists.iter().flat_map(|list| list.items.iter().cloned());
+        Self {
+            items: items.collect(),
+            state: WatchState::combine(lists.iter().map(|list| &list.state)),
+        }
     }
 }
 
@@ -238,6 +250,37 @@ pub(crate) fn namespaces(runtime: &Runtime, client: Client, limit: Duration) -> 
     )
 }
 
+/// Follows what a list of any kind shows.
+pub(crate) fn resources(
+    runtime: &Runtime,
+    client: Client,
+    kind: &ResourceKind,
+    namespace: Option<&str>,
+    limit: Duration,
+) -> Watch<ResourceRow> {
+    let namespace = namespace.filter(|_| kind.is_namespaced);
+    let title = kind.noun();
+    let action = match namespace {
+        Some(name) => format!("list {title} in namespace {name}"),
+        None if kind.is_namespaced => {
+            format!("list {title} in all namespaces. Choose one namespace instead")
+        }
+        None => format!("list {title}"),
+    };
+    let path = DynamicObject::url_path(&kind.api(), namespace);
+    follow(
+        runtime,
+        action,
+        limit,
+        move || table::follow(client.clone(), path.clone(), None, false).boxed(),
+        |row: &TableRow| {
+            let of = |field| row.metadata(field).unwrap_or_default().to_owned();
+            (of("namespace"), of("name"))
+        },
+        ResourceRow::new,
+    )
+}
+
 /// `selector` limits the list to resources with a certain value in a field.
 /// `convert` picks what the UI needs. The rest of each resource is dropped.
 fn start<K, T>(
@@ -252,15 +295,42 @@ where
     K: Resource + Clone + Debug + DeserializeOwned + Send + Sync + 'static,
     T: PartialEq + Send + Sync + 'static,
 {
+    follow(
+        runtime,
+        action,
+        limit,
+        move || {
+            let mut config = watcher::Config::default().timeout(WATCH_SECONDS);
+            config.field_selector.clone_from(&selector);
+            watcher(api.clone(), config).map_err(Error::from).boxed()
+        },
+        |item: &K| (item.namespace().unwrap_or_default(), item.name_any()),
+        convert,
+    )
+}
+
+/// `events` starts over with a complete list. `key` is the namespace and name.
+fn follow<K, T>(
+    runtime: &Runtime,
+    action: String,
+    limit: Duration,
+    events: impl Fn() -> Events<K> + Send + 'static,
+    key: fn(&K) -> (String, String),
+    convert: fn(&K) -> T,
+) -> Watch<T>
+where
+    K: Send + 'static,
+    T: PartialEq + Send + Sync + 'static,
+{
     let (sender, lists) = channel(WatchedList {
         items: Vec::new(),
         state: WatchState::Loading,
     });
     let follower = Follower {
-        api,
+        events: Box::new(events),
         action,
-        selector,
         limit,
+        key,
         convert,
         items: BTreeMap::new(),
         sender,
@@ -276,12 +346,14 @@ where
 /// Sorted by namespace, then name.
 type Items<T> = BTreeMap<(String, String), Arc<T>>;
 
+type Events<K> = BoxStream<'static, Result<Event<K>>>;
+
 struct Follower<K, T> {
-    api: Api<K>,
+    events: Box<dyn Fn() -> Events<K> + Send>,
     /// What needs permission, for messages.
     action: String,
-    selector: Option<String>,
     limit: Duration,
+    key: fn(&K) -> (String, String),
     convert: fn(&K) -> T,
     items: Items<T>,
     sender: Sender<WatchedList<T>>,
@@ -290,11 +362,7 @@ struct Follower<K, T> {
     live_since: Option<Instant>,
 }
 
-impl<K, T> Follower<K, T>
-where
-    K: Resource + Clone + Debug + DeserializeOwned + Send + 'static,
-    T: PartialEq,
-{
+impl<K, T: PartialEq> Follower<K, T> {
     async fn run(mut self) {
         let mut was_live = false;
         let mut failures = 0;
@@ -342,9 +410,7 @@ where
     /// it has. Starting over instead gives a complete list, which proves that
     /// what is on screen is right again.
     async fn follow(&mut self) -> Error {
-        let mut config = watcher::Config::default().timeout(WATCH_SECONDS);
-        config.field_selector.clone_from(&self.selector);
-        let mut events = pin!(watcher(self.api.clone(), config));
+        let mut events = (self.events)();
         let mut listing = Some(Items::new());
         let mut changed = false;
         loop {
@@ -386,17 +452,16 @@ where
                     self.items.insert(key, row);
                 }
                 Some(Ok(Event::Delete(item))) => {
-                    changed |= self.items.remove(&self.entry(&item).0).is_some();
+                    changed |= self.items.remove(&(self.key)(&item)).is_some();
                 }
-                Some(Err(error)) => return error.into(),
+                Some(Err(error)) => return error,
                 None => return Error::WatchFailed,
             }
         }
     }
 
     fn entry(&self, item: &K) -> ((String, String), Arc<T>) {
-        let key = (item.namespace().unwrap_or_default(), item.name_any());
-        (key, Arc::new((self.convert)(item)))
+        ((self.key)(item), Arc::new((self.convert)(item)))
     }
 
     fn send(&mut self, state: WatchState) {

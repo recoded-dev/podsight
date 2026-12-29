@@ -18,24 +18,13 @@ use gpui_kit::{
     prelude::*,
     px, rems,
 };
-use podsight_core::{PodRow, PodUsage, Usage};
+use podsight_core::{PodRow, PodUsage, ResourceKind, TableColumn, Usage};
 
 use crate::{
     amount,
+    item::{Columns, Field, Item, ListColumn, compare_cells},
     status::{STATUS_GAP, STATUS_ICON, status_label},
 };
-
-const NAME: usize = 0;
-const NAMESPACE: usize = 1;
-const STATUS: usize = 2;
-const RESTARTS: usize = 3;
-const CPU: usize = 4;
-const MEMORY: usize = 5;
-const AGE: usize = 6;
-const NODE: usize = 7;
-const COLUMNS: usize = 8;
-
-const COMPACT: [usize; 2] = [NAME, STATUS];
 
 /// The table's own icon that shows the order, with the space around it.
 const SORT_ICON: Rems = Rems(1.);
@@ -49,8 +38,6 @@ pub enum Grouping {
 }
 
 impl Grouping {
-    pub const ALL: [Self; 4] = [Self::Health, Self::Namespace, Self::Node, Self::None];
-
     pub fn name(self) -> &'static str {
         match self {
             Self::Health => "Health",
@@ -60,14 +47,14 @@ impl Grouping {
         }
     }
 
-    /// The group a pod belongs to. Groups are sorted by the first value, so
+    /// The group an item belongs to. Groups are sorted by the first value, so
     /// problems and pods without a node come before everything else.
-    fn group(self, pod: &PodRow, now: SystemTime) -> (bool, &str) {
+    fn group(self, item: &Item, now: SystemTime) -> (bool, &str) {
         match self {
-            Self::Health if pod.needs_attention(now) => (false, "Needs attention"),
+            Self::Health if item.needs_attention(now) => (false, "Needs attention"),
             Self::Health => (true, "Healthy"),
-            Self::Namespace => (true, &pod.namespace),
-            Self::Node => match &pod.node {
+            Self::Namespace => (true, item.namespace()),
+            Self::Node => match item.pod().and_then(|pod| pod.node.as_deref()) {
                 Some(node) => (true, node),
                 None => (false, "No node yet"),
             },
@@ -77,52 +64,51 @@ impl Grouping {
 }
 
 /// A column to sort by, and the direction.
-type Sort = (usize, ColumnSort);
-
-/// The order when a column is sorted for the first time.
-fn first_direction(column: usize) -> ColumnSort {
-    match column {
-        // The highest numbers are what someone looks for.
-        RESTARTS | CPU | MEMORY => ColumnSort::Descending,
-        _ => ColumnSort::Ascending,
-    }
-}
+type Sort = (Field, ColumnSort);
 
 /// A click on a column sorts by it, the next one turns the order around, and
 /// the third brings back the usual order.
-fn next_sort(current: Option<Sort>, column: usize) -> Option<Sort> {
-    let first = first_direction(column);
+fn next_sort(current: Option<Sort>, field: Field, first: ColumnSort) -> Option<Sort> {
     match current {
-        Some((sorted, direction)) if sorted == column => {
+        Some((sorted, direction)) if sorted == field => {
             let other = match first {
                 ColumnSort::Ascending => ColumnSort::Descending,
                 _ => ColumnSort::Ascending,
             };
-            (direction == first).then_some((column, other))
+            (direction == first).then_some((field, other))
         }
-        _ => Some((column, first)),
+        _ => Some((field, first)),
     }
 }
 
 /// Compares what a column stands for, so not the text in it: 9 restarts are
 /// fewer than 10, and 2 days are more than 3 hours.
-fn compare(a: &Shown, b: &Shown, (column, direction): Sort) -> Ordering {
+fn compare(a: &Shown, b: &Shown, (field, direction): Sort) -> Ordering {
     let usage = |of: fn(Usage) -> f64| {
         // Pods that are not measured count as less than nothing.
         let of = |shown: &Shown| shown.usage.map_or(-1., of);
         of(a).total_cmp(&of(b))
     };
-    let (a, b) = (&a.pod, &b.pod);
-    let ascending = match column {
-        NAME => a.name.cmp(&b.name),
-        NAMESPACE => a.namespace.cmp(&b.namespace),
-        STATUS => a.status.cmp(&b.status),
-        RESTARTS => a.restarts.cmp(&b.restarts),
-        CPU => usage(|usage| usage.cpu),
-        MEMORY => usage(|usage| usage.memory),
-        // The youngest pod was created last.
-        AGE => b.created.cmp(&a.created),
-        _ => a.node.cmp(&b.node),
+    let (a, b) = (&a.item, &b.item);
+    let (pod_a, pod_b) = (a.pod(), b.pod());
+    let ascending = match field {
+        Field::Name => a.name().cmp(b.name()),
+        Field::Namespace => a.namespace().cmp(b.namespace()),
+        Field::Status => pod_a
+            .map(|pod| &pod.status)
+            .cmp(&pod_b.map(|pod| &pod.status)),
+        Field::Restarts => pod_a
+            .map(|pod| pod.restarts)
+            .cmp(&pod_b.map(|pod| pod.restarts)),
+        Field::Cpu => usage(|usage| usage.cpu),
+        Field::Memory => usage(|usage| usage.memory),
+        // The youngest one was created last.
+        Field::Age => b.created().cmp(&a.created()),
+        Field::Node => pod_a.map(|pod| &pod.node).cmp(&pod_b.map(|pod| &pod.node)),
+        Field::Cell(index) => match (a.cell(index), b.cell(index)) {
+            (Some(a), Some(b)) => compare_cells(a, b),
+            (a, b) => a.is_some().cmp(&b.is_some()),
+        },
     };
     match direction {
         ColumnSort::Descending => ascending.reverse(),
@@ -134,12 +120,12 @@ fn compare(a: &Shown, b: &Shown, (column, direction): Sort) -> Ordering {
 #[derive(Debug, PartialEq)]
 enum Row {
     Heading { title: SharedString, count: usize },
-    Pod(Shown),
+    Item(Shown),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Shown {
-    pod: Arc<PodRow>,
+    item: Item,
     /// Missing if the cluster doesn't measure it, or not yet.
     usage: Option<Usage>,
 }
@@ -147,38 +133,49 @@ struct Shown {
 /// What each pod uses, by namespace and then by name.
 type Usages = HashMap<String, HashMap<String, Usage>>;
 
-/// Filters pods by name and puts them in groups. The order only counts within
-/// a group, so problems stay on top. Equal pods keep the order they had.
-fn arrange(
-    pods: &[Arc<PodRow>],
-    usages: &Usages,
+/// What the user wants to see, and in which order.
+struct Arrangement<'a> {
     grouping: Grouping,
     sort: Option<Sort>,
-    filter: &str,
+    filter: &'a str,
+    /// Looks for the filter in every cell, not only in the name.
+    filters_cells: bool,
     now: SystemTime,
-) -> Vec<Row> {
-    // Kubernetes only allows lowercase names.
-    let filter = filter.trim().to_lowercase();
-    let mut shown: Vec<_> = pods
+}
+
+/// Filters items by name and puts them in groups. The order only counts within
+/// a group, so problems stay on top. Equal items keep the order they had.
+fn arrange(items: &[Item], usages: &Usages, arrangement: &Arrangement) -> Vec<Row> {
+    let Arrangement { grouping, now, .. } = *arrangement;
+    let filter = arrangement.filter.trim().to_lowercase();
+    let matches = |item: &Item| {
+        // Kubernetes only allows lowercase names.
+        item.name().contains(&filter)
+            || arrangement.filters_cells
+                && (0..)
+                    .map_while(|index| item.cell(index))
+                    .any(|cell| cell.text(now).to_lowercase().contains(&filter))
+    };
+    let mut shown: Vec<_> = items
         .iter()
-        .filter(|pod| pod.name.contains(&filter))
-        .map(|pod| Shown {
-            pod: pod.clone(),
+        .filter(|item| matches(item))
+        .map(|item| Shown {
+            item: item.clone(),
             usage: usages
-                .get(&pod.namespace)
-                .and_then(|usages| usages.get(&pod.name))
+                .get(item.namespace())
+                .and_then(|usages| usages.get(item.name()))
                 .copied(),
         })
         .collect();
-    if let Some(sort) = sort {
+    if let Some(sort) = arrangement.sort {
         shown.sort_by(|a, b| compare(a, b, sort));
     }
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for shown in &shown {
-        let group = groups.entry(grouping.group(&shown.pod, now)).or_default();
-        group.push(Row::Pod(shown.clone()));
+        let group = groups.entry(grouping.group(&shown.item, now)).or_default();
+        group.push(Row::Item(shown.clone()));
     }
-    let mut rows = Vec::with_capacity(pods.len() + groups.len());
+    let mut rows = Vec::with_capacity(items.len() + groups.len());
     for ((_, title), group) in groups {
         if grouping != Grouping::None {
             rows.push(Row::Heading {
@@ -196,10 +193,10 @@ pub struct Sorted;
 
 impl EventEmitter<Sorted> for TableState<ResourceTable> {}
 
-/// The user clicked a pod.
+/// The user clicked an item.
 #[derive(Clone)]
 pub struct Clicked {
-    pub pod: Arc<PodRow>,
+    pub item: Item,
     /// With ⌘ on macOS, or Ctrl elsewhere. As in a browser, the list stays in
     /// front.
     pub in_tab: bool,
@@ -207,13 +204,17 @@ pub struct Clicked {
 
 impl EventEmitter<Clicked> for TableState<ResourceTable> {}
 
-/// The rows and columns of the pod table.
+/// The rows and columns of a list.
 pub struct ResourceTable {
-    pods: Vec<Arc<PodRow>>,
+    kind: ResourceKind,
+    items: Vec<Item>,
+    columns: Columns,
+    /// What the server said about the columns, to see when that changes.
+    described: Arc<[TableColumn]>,
     usages: Usages,
     /// Why there is no usage, if there is a reason.
     pub usage_problem: Option<SharedString>,
-    /// The pods as shown: filtered, and grouped under headings.
+    /// The items as shown: filtered, and grouped under headings.
     rows: Vec<Row>,
     grouping: Grouping,
     sort: Option<Sort>,
@@ -226,18 +227,30 @@ pub struct ResourceTable {
     /// that the others leave. Every update asks for the columns again, which
     /// would otherwise undo what the user did.
     pub widths: Option<Vec<Pixels>>,
-    /// Only shows the name and the status, next to the details of a pod.
+    /// Only shows what matters most, next to the details of an item.
     pub is_compact: bool,
 }
 
 impl ResourceTable {
-    pub fn new() -> Self {
+    pub fn new(kind: ResourceKind) -> Self {
+        let is_pods = kind == ResourceKind::pod();
         Self {
-            pods: Vec::new(),
+            items: Vec::new(),
+            columns: if is_pods {
+                Columns::of_pods()
+            } else {
+                Columns::of(&kind, &[], &[])
+            },
+            described: Arc::default(),
+            kind,
             usages: Usages::new(),
             usage_problem: None,
             rows: Vec::new(),
-            grouping: Grouping::Health,
+            grouping: if is_pods {
+                Grouping::Health
+            } else {
+                Grouping::None
+            },
             sort: None,
             filter: SharedString::default(),
             now: SystemTime::now(),
@@ -250,8 +263,19 @@ impl ResourceTable {
 
     // Call [`TableState::refresh`] after each of these setters.
 
-    pub fn set_pods(&mut self, pods: Vec<Arc<PodRow>>) {
-        self.pods = pods;
+    pub fn set_items(&mut self, items: Vec<Item>) {
+        // An empty list says nothing about its columns, so the last ones stay.
+        if let Some(Item::Other(row)) = items.first()
+            && row.columns != self.described
+        {
+            self.described = row.columns.clone();
+            self.columns = Columns::of(&self.kind, &row.columns, &items);
+            self.widths = None;
+            self.sort = self
+                .sort
+                .filter(|(field, _)| !matches!(field, Field::Cell(_)));
+        }
+        self.items = items;
         self.arrange();
     }
 
@@ -276,33 +300,58 @@ impl ResourceTable {
         self.arrange();
     }
 
-    /// Sorts the pods into groups again, for the current time.
+    /// Sorts the items into groups again, for the current time.
     pub fn arrange(&mut self) {
         self.now = SystemTime::now();
+        let usual = self
+            .columns
+            .order
+            .map(|field| (field, ColumnSort::Ascending));
         self.rows = arrange(
-            &self.pods,
+            &self.items,
             &self.usages,
-            self.grouping,
-            self.sort,
-            &self.filter,
-            self.now,
+            &Arrangement {
+                grouping: self.grouping,
+                sort: self.sort.or(usual),
+                filter: &self.filter,
+                filters_cells: self.columns.fill != Field::Name,
+                now: self.now,
+            },
         );
+    }
+
+    /// How this list can be grouped. In one namespace, a heading would only
+    /// repeat its name.
+    pub fn groupings(&self, has_many_namespaces: bool) -> Vec<Grouping> {
+        let has = |field| self.columns.get(field).is_some();
+        let mut groupings = Vec::new();
+        if has(Field::Status) {
+            groupings.push(Grouping::Health);
+        }
+        if has(Field::Namespace) && has_many_namespaces {
+            groupings.push(Grouping::Namespace);
+        }
+        if has(Field::Node) {
+            groupings.push(Grouping::Node);
+        }
+        groupings.push(Grouping::None);
+        groupings
     }
 
     pub fn grouping(&self) -> Grouping {
         self.grouping
     }
 
-    /// How many pods need attention, whether or not they match the filter.
+    /// How many items need attention, whether or not they match the filter.
     pub fn needs_attention(&self) -> usize {
-        let pods = self.pods.iter();
-        pods.filter(|pod| pod.needs_attention(self.now)).count()
+        let items = self.items.iter();
+        items.filter(|item| item.needs_attention(self.now)).count()
     }
 
-    /// How many pods match the filter.
+    /// How many items match the filter.
     pub fn shown(&self) -> usize {
-        let is_pod = |row: &&Row| matches!(row, Row::Pod(_));
-        self.rows.iter().filter(is_pod).count()
+        let is_item = |row: &&Row| matches!(row, Row::Item(_));
+        self.rows.iter().filter(is_item).count()
     }
 
     pub fn is_heading(&self, row: usize) -> bool {
@@ -310,68 +359,85 @@ impl ResourceTable {
     }
 
     /// Which column is shown at this place.
-    fn column_at(&self, place: usize) -> usize {
-        if self.is_compact {
-            COMPACT[place]
-        } else {
-            place
-        }
+    fn column_at(&self, place: usize) -> &ListColumn {
+        let compact = self.columns.compact.get(place).filter(|_| self.is_compact);
+        let compact = compact.and_then(|field| self.columns.get(*field));
+        compact.unwrap_or(&self.columns.all[place])
     }
 
-    pub fn pod(&self, row: usize) -> Option<&Arc<PodRow>> {
-        self.shown_at(row).map(|shown| &shown.pod)
+    pub fn item(&self, row: usize) -> Option<&Item> {
+        self.shown_at(row).map(|shown| &shown.item)
     }
 
     fn shown_at(&self, row: usize) -> Option<&Shown> {
         match self.rows.get(row)? {
-            Row::Pod(shown) => Some(shown),
+            Row::Item(shown) => Some(shown),
             Row::Heading { .. } => None,
         }
     }
 
-    fn sort_by(&mut self, column: usize, cx: &mut Context<TableState<Self>>) {
-        self.sort = next_sort(self.sort, column);
+    fn sort_by(&mut self, field: Field, cx: &mut Context<TableState<Self>>) {
+        // The highest numbers are what someone looks for.
+        let is_number = match field {
+            Field::Restarts | Field::Cpu | Field::Memory => true,
+            Field::Cell(index) => self.described.get(index).is_some_and(|it| it.is_number),
+            _ => false,
+        };
+        let first = if is_number {
+            ColumnSort::Descending
+        } else {
+            ColumnSort::Ascending
+        };
+        self.sort = next_sort(self.sort, field, first);
         self.arrange();
         cx.emit(Sorted);
     }
 
     /// What a column means, for those with a title that doesn't say it all.
-    fn explain(&self, column: usize) -> Option<SharedString> {
-        let explanation = match column {
-            CPU => "CPU cores in use: 0.500 is half of one core.",
-            MEMORY => "Memory in use.",
+    fn explain(&self, field: Field) -> Option<SharedString> {
+        let explanation = match field {
+            Field::Cpu => "CPU cores in use: 0.500 is half of one core.",
+            Field::Memory => "Memory in use.",
             _ => return None,
         };
         let problem = self.usage_problem.clone();
         Some(problem.unwrap_or_else(|| explanation.into()))
     }
 
-    fn text(&self, shown: &Shown, column: usize) -> SharedString {
-        let pod = &shown.pod;
+    fn text(&self, shown: &Shown, field: Field) -> SharedString {
+        let item = &shown.item;
         let usage = |text: fn(Usage) -> String| match shown.usage {
-            Some(usage) => text(usage).into(),
-            None => "–".into(),
+            Some(usage) => text(usage),
+            None => "–".to_owned(),
         };
-        match column {
-            NAME => pod.name.clone().into(),
-            NAMESPACE => pod.namespace.clone().into(),
-            STATUS => pod.status.clone().into(),
-            RESTARTS => pod.restarts.to_string().into(),
-            CPU => usage(|usage| amount::cores(usage.cpu)),
-            MEMORY => usage(|usage| amount::memory(usage.memory)),
-            AGE => pod.age(self.now).unwrap_or_default().into(),
-            NODE => pod.node.clone().unwrap_or_else(|| "None".into()).into(),
-            _ => SharedString::default(),
+        let of_pod = |text: fn(&PodRow) -> String| item.pod().map(|pod| text(pod));
+        match field {
+            Field::Name => item.name().to_owned(),
+            Field::Namespace => item.namespace().to_owned(),
+            Field::Status => of_pod(|pod| pod.status.clone()).unwrap_or_default(),
+            Field::Restarts => of_pod(|pod| pod.restarts.to_string()).unwrap_or_default(),
+            Field::Cpu => usage(|usage| amount::cores(usage.cpu)),
+            Field::Memory => usage(|usage| amount::memory(usage.memory)),
+            Field::Age => item.age(self.now).unwrap_or_default(),
+            Field::Node => {
+                let node = of_pod(|pod| pod.node.clone().unwrap_or_else(|| "None".to_owned()));
+                node.unwrap_or_default()
+            }
+            Field::Cell(index) => {
+                let cell = item.cell(index).map(|cell| cell.text(self.now));
+                cell.unwrap_or_default()
+            }
         }
+        .into()
     }
 }
 
 impl TableDelegate for ResourceTable {
     fn columns_count(&self, _: &App) -> usize {
         if self.is_compact {
-            COMPACT.len()
+            self.columns.compact.len()
         } else {
-            COLUMNS
+            self.columns.all.len()
         }
     }
 
@@ -380,43 +446,44 @@ impl TableDelegate for ResourceTable {
     }
 
     fn column(&self, place: usize, _: &App) -> Column {
-        let index = self.column_at(place);
+        let shown = self.column_at(place);
+        let is_fill = shown.field == self.columns.fill;
         // A column that fills the space needs a width to stop at.
-        let least = match index {
+        let least = match shown.field {
             _ if self.is_compact => px(100.),
-            NAME if self.widths.is_none() => px(180.),
+            _ if is_fill && self.widths.is_none() => px(180.),
             _ => px(50.),
         };
-        let column = match index {
-            NAME => Column::new("name", "Name").width(px(180.)),
-            NAMESPACE => Column::new("namespace", "Namespace").width(px(120.)),
-            STATUS => Column::new("status", "Status").width(px(160.)),
-            RESTARTS => Column::new("restarts", "Restarts")
-                .width(px(90.))
-                .text_right(),
-            CPU => Column::new("cpu", "CPU").width(px(75.)).text_right(),
-            MEMORY => Column::new("memory", "Memory").width(px(90.)).text_right(),
-            AGE => Column::new("age", "Age").width(px(65.)).text_right(),
-            _ => Column::new("node", "Node").width(px(150.)),
-        };
         let widths = self.widths.as_ref().filter(|_| !self.is_compact);
-        let resized = widths.and_then(|widths| widths.get(index));
-        match resized {
-            Some(width) => column.width(*width),
-            None if self.is_compact => column.width(least),
-            None => column,
+        let resized = widths.and_then(|widths| widths.get(place)).copied();
+        let usual = if self.is_compact {
+            least
+        } else {
+            px(shown.width)
+        };
+        let key = match shown.field {
+            // Two columns can have the same title.
+            Field::Cell(index) => format!("{index} {}", shown.title),
+            _ => shown.title.to_string(),
+        };
+        let column = Column::new(key, shown.title.clone())
+            .width(resized.unwrap_or(usual))
+            .min_width(least)
+            // The panel next to it already has a divider to drag.
+            .resizable(!self.is_compact)
+            .sort(match self.sort {
+                Some((sorted, direction)) if sorted == shown.field => direction,
+                _ => ColumnSort::Default,
+            });
+        if shown.is_right {
+            column.text_right()
+        } else {
+            column
         }
-        .min_width(least)
-        // The panel next to it already has a divider to drag.
-        .resizable(!self.is_compact)
-        .sort(match self.sort {
-            Some((sorted, direction)) if sorted == index => direction,
-            _ => ColumnSort::Default,
-        })
     }
 
-    fn fill_column(&self, index: usize, _: &App) -> bool {
-        self.is_compact || index == NAME && self.widths.is_none()
+    fn fill_column(&self, place: usize, _: &App) -> bool {
+        self.is_compact || self.widths.is_none() && self.column_at(place).field == self.columns.fill
     }
 
     /// Called for a click on the icon. The table suggests a direction, but
@@ -428,7 +495,7 @@ impl TableDelegate for ResourceTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) {
-        self.sort_by(self.column_at(index), cx);
+        self.sort_by(self.column_at(index).field, cx);
     }
 
     fn fit_column(
@@ -438,12 +505,12 @@ impl TableDelegate for ResourceTable {
         cx: &mut Context<TableState<Self>>,
     ) -> Option<Pixels> {
         let title = self.column(index, cx).name;
-        let index = self.column_at(index);
+        let field = self.column_at(index).field;
         let mut texts: Vec<_> = self
             .rows
             .iter()
             .filter_map(|row| match row {
-                Row::Pod(shown) => Some(self.text(shown, index)),
+                Row::Item(shown) => Some(self.text(shown, field)),
                 Row::Heading { .. } => None,
             })
             .collect();
@@ -456,7 +523,7 @@ impl TableDelegate for ResourceTable {
         let rem = window.rem_size();
         let widths = texts.into_iter().map(|text| text_width(text, window, cx));
         let widest = widths.max().unwrap_or_default();
-        let icon = if index == STATUS {
+        let icon = if field == Field::Status {
             STATUS_ICON + STATUS_GAP
         } else {
             rems(0.)
@@ -472,8 +539,8 @@ impl TableDelegate for ResourceTable {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let title = self.column(index, cx).name;
-        let index = self.column_at(index);
-        let explanation = self.explain(index);
+        let field = self.column_at(index).field;
+        let explanation = self.explain(field);
         // The dark theme's own colour for table heads is too hard to read.
         div()
             .id(("sort", index))
@@ -482,7 +549,7 @@ impl TableDelegate for ResourceTable {
             .text_color(cx.theme().muted_foreground)
             // The icon is small, so the title works too.
             .on_click(cx.listener(move |table, _, _, cx| {
-                table.delegate_mut().sort_by(index, cx);
+                table.delegate_mut().sort_by(field, cx);
             }))
             .when_some(explanation, |title, explanation| {
                 title.tooltip(move |window, cx| Tooltip::new(explanation.clone()).build(window, cx))
@@ -499,11 +566,11 @@ impl TableDelegate for ResourceTable {
         let element = div().id(("row", row));
         let (title, count) = match self.rows.get(row) {
             Some(Row::Heading { title, count }) => (title, count),
-            Some(Row::Pod(shown)) => {
-                let pod = shown.pod.clone();
+            Some(Row::Item(shown)) => {
+                let item = shown.item.clone();
                 return element.on_click(cx.listener(move |_, click: &ClickEvent, _, cx| {
                     cx.emit(Clicked {
-                        pod: pod.clone(),
+                        item: item.clone(),
                         in_tab: click.modifiers().secondary(cx),
                     });
                 }));
@@ -543,27 +610,29 @@ impl TableDelegate for ResourceTable {
         let Some(shown) = self.shown_at(row) else {
             return div().into_any_element();
         };
-        let column = self.column_at(column);
-        let text = self.text(shown, column);
-        match column {
-            STATUS => status_label(shown.pod.health(self.now), text, cx).into_any_element(),
-            NAME => div().truncate().child(text).into_any_element(),
+        let field = self.column_at(column).field;
+        let text = self.text(shown, field);
+        let health = shown.item.health(self.now);
+        match (field, health) {
+            (Field::Status, Some(health)) => status_label(health, text, cx).into_any_element(),
             _ => div()
                 .truncate()
-                .text_color(cx.theme().muted_foreground)
+                .when(field != self.columns.fill, |cell| {
+                    cell.text_color(cx.theme().muted_foreground)
+                })
                 .child(text)
                 .into_any_element(),
         }
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
-        Some(self.text(self.shown_at(row)?, self.column_at(column)))
+        Some(self.text(self.shown_at(row)?, self.column_at(column).field))
     }
 
     fn row_label(&self, row: usize, cx: &App) -> Option<SharedString> {
         match self.rows.get(row)? {
             Row::Heading { title, count } => Some(format!("{title}, {count}").into()),
-            Row::Pod(_) => {
+            Row::Item(_) => {
                 let cells = (0..self.columns_count(cx)).filter_map(|c| self.cell_label(row, c, cx));
                 Some(cells.collect::<Vec<_>>().join(", ").into())
             }
@@ -573,7 +642,7 @@ impl TableDelegate for ResourceTable {
     fn row_key(&self, row: usize, _: &App) -> Option<SelectionKey> {
         let key = match self.rows.get(row)? {
             Row::Heading { title, .. } => format!("group {title}"),
-            Row::Pod(shown) => format!("{}/{}", shown.pod.namespace, shown.pod.name),
+            Row::Item(Shown { item, .. }) => format!("{}/{}", item.namespace(), item.name()),
         };
         Some(SharedString::from(key).into())
     }
@@ -593,10 +662,11 @@ impl TableDelegate for ResourceTable {
             .items_center()
             .pt_12()
             .text_color(cx.theme().muted_foreground)
-            .child(if self.pods.is_empty() {
+            .child(if self.items.is_empty() {
                 self.empty_message.clone()
             } else {
-                format!("No pod names contain “{}”.", self.filter.trim()).into()
+                let (one, filter) = (self.kind.singular(), self.filter.trim());
+                format!("No {one} names contain “{filter}”.").into()
             })
     }
 }
