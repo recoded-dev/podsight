@@ -13,7 +13,7 @@ Developers who deploy to Kubernetes but don't run it full time. They know what a
 ## Principles
 
 1. **Explain, don't only display.** "Pending: no node has enough memory" beats "Pending".
-2. **Always show where you are.** The active context and namespace are visible on every screen.
+2. **Always show where you are.** The active context is visible on every screen, and the namespace on every screen it applies to.
 3. **Safe by default.** You choose a cluster at startup. Changes need confirmation.
 4. **Fast and quiet.** Lists stay smooth with thousands of rows. The app uses little when idle.
 5. **Private.** No account, no telemetry. It talks only to your clusters.

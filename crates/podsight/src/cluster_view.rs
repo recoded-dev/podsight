@@ -15,6 +15,7 @@ use gpui_kit::{
         sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem},
         status_bar::StatusBar,
         table::{DataTable, TableEvent, TableState},
+        tooltip::Tooltip,
     },
     div,
     prelude::*,
@@ -308,6 +309,25 @@ impl ClusterView {
             }))
             .child(div().flex_1())
             .child(
+                div()
+                    .id("namespace-place")
+                    .w(rems(11.))
+                    .flex_shrink_0()
+                    // The end of a long name doesn't fit.
+                    .when_some(self.namespace.clone(), |place, name| {
+                        place
+                            .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+                    })
+                    .child(
+                        Select::new(&self.namespaces)
+                            .id("namespace")
+                            .accessibility_label("Namespace")
+                            .search_placeholder("Find or type a name")
+                            .menu_width(rems(20.))
+                            .small(),
+                    ),
+            )
+            .child(
                 Button::new("group-by")
                     .outline()
                     .small()
@@ -334,7 +354,8 @@ impl ClusterView {
                     }),
             )
             .child(
-                div().w(rems(14.)).child(
+                // Gives way first when the window is narrow.
+                div().w(rems(14.)).min_w(rems(8.)).child(
                     Input::new(&self.filter)
                         .id("filter")
                         .small()
@@ -424,54 +445,29 @@ impl ClusterView {
                 div()
                     .v_flex()
                     .w_full()
-                    .gap_3()
+                    .items_start()
+                    .gap_1()
                     .child(
+                        // Names can be long, and two clusters may
+                        // only differ at the end. So show all of it.
                         div()
-                            .v_flex()
-                            .items_start()
-                            .gap_1()
-                            .child(
-                                // Names can be long, and two clusters may
-                                // only differ at the end. So show all of it.
-                                div()
-                                    .id("cluster")
-                                    .test_support()
-                                    .aria_label(context.clone())
-                                    .w_full()
-                                    .font_semibold()
-                                    .child(context),
-                            )
-                            .child(
-                                Button::new("switch-cluster")
-                                    .ghost()
-                                    .small()
-                                    .compact()
-                                    // Lines the icon up with the name.
-                                    .ml(rems(-0.5))
-                                    .icon(IconName::ArrowLeft)
-                                    .label("Switch cluster")
-                                    .on_click(
-                                        cx.listener(|_, _, _, cx| cx.emit(ClusterEvent::Switch)),
-                                    ),
-                            ),
+                            .id("cluster")
+                            .test_support()
+                            .aria_label(context.clone())
+                            .w_full()
+                            .font_semibold()
+                            .child(context),
                     )
                     .child(
-                        div()
-                            .v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("Namespace"),
-                            )
-                            .child(
-                                Select::new(&self.namespaces)
-                                    .id("namespace")
-                                    .accessibility_label("Namespace")
-                                    .search_placeholder("Find or type a name")
-                                    .small(),
-                            ),
+                        Button::new("switch-cluster")
+                            .ghost()
+                            .small()
+                            .compact()
+                            // Lines the icon up with the name.
+                            .ml(rems(-0.5))
+                            .icon(IconName::ArrowLeft)
+                            .label("Switch cluster")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ClusterEvent::Switch))),
                     ),
             )
             .child(
