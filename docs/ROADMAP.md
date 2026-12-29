@@ -29,7 +29,7 @@ Finish milestones in order. Each ends in something usable.
 - [x] Events of a pod
 - [x] Explanations for `Pending`, `ImagePullBackOff`, `CrashLoopBackOff`, `OOMKilled` and failing probes
 - [x] Open details in a tab of their own
-- [x] Streaming logs with container choice, and back and forward between logs and overview
+- [x] Streaming logs with container choice
 - [x] Search in logs, and previous-container logs
 - [x] Read-only YAML with highlighting
 
@@ -41,7 +41,7 @@ Finish milestones in order. Each ends in something usable.
 - [ ] Services, Ingresses, ConfigMaps, Secrets (masked), Nodes
 - [ ] Namespace overview: how much is in each one and how much needs attention, leading to its pods
 - [ ] Custom resources through API discovery
-- [ ] Links between related resources, with a breadcrumb of the path taken
+- [ ] Links between related resources, with back and forward and a breadcrumb of the path taken. Pages of one resource, such as its logs, are not steps
 - [ ] Command palette and keyboard navigation
 - [ ] Hide columns, and remember that together with their widths, the order and Group by
 

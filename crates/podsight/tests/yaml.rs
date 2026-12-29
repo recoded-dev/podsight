@@ -53,8 +53,8 @@ async fn yaml_hides_values_and_stays_current(cx: &mut TestAppContext) {
     wait_for_label(cx, window, "yaml-values", "Hide values");
     assert!(copy_all(cx, window).contains("value: hunter2"));
 
-    click(cx, window, "go-back");
-    click(cx, window, "go-forward");
+    click(cx, window, "Overview");
+    click(cx, window, "YAML");
     wait_for_label(cx, window, "yaml-values", "Hide values");
     click(cx, window, "yaml-values");
     wait_for_label(cx, window, "yaml-values", "Show values");

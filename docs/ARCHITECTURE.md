@@ -66,7 +66,7 @@ Ages and health also change without news from the cluster, so `ClusterView` refr
 
 `Manifest` is a resource as YAML. It comes from a watch of its own that starts when the user opens the page, and is read without fixed types, so fields that PodSight doesn't know are shown too. The values of environment variables are masked, also inside the `last-applied-configuration` annotation. Passwords in other places, such as the arguments of a command, are not recognised.
 
-`PodView` keeps a `History` of the pages that were opened in it, for back and forward. A page keeps its state while another one is on screen.
+A page in `PodView` keeps its state while another one is on screen.
 
 `podsight_core::Error` is the only error type that reaches the UI. Its messages are for users and never contain credentials. Details go to `tracing`; run with `RUST_LOG=debug` to see them.
 

@@ -142,7 +142,7 @@ async fn an_explanation_leads_to_the_logs_from_before_the_crash(cx: &mut TestApp
     wait_for_label(cx, window, "log-status", "1 line");
     assert_eq!(copy_all(cx, window), "cannot read config.json");
 
-    click(cx, window, "go-back");
+    click(cx, window, "Overview");
     cx.run_until_parked();
     assert!(label(cx, window, "explanation").starts_with("The program keeps crashing"));
 }
@@ -170,27 +170,20 @@ async fn the_logs_can_be_searched(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn back_and_forward_go_through_the_pages(cx: &mut TestAppContext) {
+async fn a_page_stays_as_it_was_behind_another(cx: &mut TestAppContext) {
     let server = running();
     server.write_log("shop", "web", "one");
     let window = open_logs(cx, &server).await;
     wait_for_label(cx, window, "log-status", "1 line");
 
-    click(cx, window, "go-back");
+    // The focus is in the log, which goes away.
+    click(cx, window, "log");
+    click(cx, window, "Overview");
     wait_for_label(cx, window, "details-status", "Running");
     assert_eq!(label(cx, window, "log-status"), "");
-    click(cx, window, "go-forward");
+    click(cx, window, "Logs");
+    cx.run_until_parked();
     assert_eq!(label(cx, window, "log-status"), "1 line", "still there");
-
-    // Also with the focus in the log, which goes away.
-    click(cx, window, "log");
-    press(cx, window, &["secondary-["]);
-    assert_eq!(label(cx, window, "details-status"), "Running");
-    press(cx, window, &["secondary-["]);
-    assert_eq!(label(cx, window, "details-status"), "Running", "the start");
-    press(cx, window, &["secondary-]"]);
-    assert_eq!(label(cx, window, "log-status"), "1 line");
-    click(cx, window, "log");
     press(cx, window, &["escape"]);
     assert_eq!(label(cx, window, "details-of"), "", "closed at once");
 }

@@ -36,15 +36,7 @@ use crate::{
 
 actions!(
     podsight,
-    [
-        OpenDetails,
-        CloseDetails,
-        GoBack,
-        GoForward,
-        NextTab,
-        PreviousTab,
-        Search
-    ]
+    [OpenDetails, CloseDetails, NextTab, PreviousTab, Search]
 );
 
 const KEY_CONTEXT: &str = "Cluster";
@@ -60,11 +52,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(KEY_CONTEXT)),
     ]);
     bind_in(cx, Some(KEY_CONTEXT), "secondary-f", Search);
-    // Text fields use the same keys to indent, which makes no sense here.
-    for context in [KEY_CONTEXT, "Cluster > Input"] {
-        bind_in(cx, Some(context), "secondary-[", GoBack);
-        bind_in(cx, Some(context), "secondary-]", GoForward);
-    }
 }
 
 /// Ages and health depend on the time, not only on what the cluster sends.
@@ -922,17 +909,6 @@ impl Render for ClusterView {
                     this.close(window, cx);
                 } else {
                     cx.propagate();
-                }
-            }))
-            .on_action(cx.listener(|this, _: &GoBack, window, cx| {
-                if let Some(view) = this.visible_details() {
-                    view.clone().update(cx, |view, cx| view.go_back(window, cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &GoForward, window, cx| {
-                if let Some(view) = this.visible_details() {
-                    view.clone()
-                        .update(cx, |view, cx| view.go_forward(window, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &Search, _, cx| {

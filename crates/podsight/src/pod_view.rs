@@ -4,9 +4,9 @@ use gpui_kit::{
     AnyView, App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
     Focusable, IntoElement, ParentElement, Render, Role, ScrollHandle, SharedString, Styled, Task,
     Window,
-    base::{History, TestSupportExt},
+    base::TestSupportExt,
     component::{
-        ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
+        ActiveTheme, Icon, IconName, Sizable, StyledExt,
         alert::Alert,
         button::{Button, ButtonVariants},
         label::Label,
@@ -63,8 +63,7 @@ pub struct PodView {
     state: WatchState,
     /// Missing until it is known which pod has this name.
     events: Option<Events>,
-    /// Every page that was opened, with the one on screen as the current one.
-    history: History<Page>,
+    page: Page,
     /// Loaded when the user first opens them. They stay current after that.
     logs: Option<Entity<LogView>>,
     yaml: Option<Entity<YamlView>>,
@@ -98,8 +97,6 @@ impl PodView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut history = History::new();
-        history.push(Page::Overview);
         let mut pods = backend.watch_pod(cluster, &pod.namespace, &pod.name);
         Self {
             backend: backend.clone(),
@@ -110,7 +107,7 @@ impl PodView {
             is_deleted: false,
             state: WatchState::Loading,
             events: None,
-            history,
+            page: Page::Overview,
             logs: None,
             yaml: None,
             scroll: ScrollHandle::new(),
@@ -178,33 +175,16 @@ impl PodView {
             && details.is_some_and(|details| details.row.needs_attention(SystemTime::now()))
     }
 
-    fn page(&self) -> Page {
-        self.history.current().copied().unwrap_or(Page::Overview)
-    }
-
-    /// Opens a page as the next step in the history.
     fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page() != page {
-            self.history.push(page);
-            self.show_page(window, cx);
-        }
-    }
-
-    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.history.back().is_some() {
-            self.show_page(window, cx);
-        }
-    }
-
-    pub fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.history.forward().is_some() {
+        if self.page != page {
+            self.page = page;
             self.show_page(window, cx);
         }
     }
 
     /// Starts to search in the page on screen. Returns whether that is possible.
     pub fn search(&mut self, cx: &mut Context<Self>) -> bool {
-        match (self.page(), &self.logs, &self.yaml) {
+        match (self.page, &self.logs, &self.yaml) {
             (Page::Logs, Some(logs), _) => logs.update(cx, LogView::search),
             (Page::Yaml, _, Some(yaml)) => yaml.update(cx, YamlView::search),
             _ => return false,
@@ -213,7 +193,7 @@ impl PodView {
     }
 
     fn show_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page() == Page::Logs && self.logs.is_none() {
+        if self.page == Page::Logs && self.logs.is_none() {
             let logs = cx.new(|cx| {
                 let mut logs = LogView::new(&self.backend, &self.cluster, window, cx);
                 if let Some(details) = &self.details {
@@ -223,7 +203,7 @@ impl PodView {
             });
             self.logs = Some(logs);
         }
-        if self.page() == Page::Yaml && self.yaml.is_none() {
+        if self.page == Page::Yaml && self.yaml.is_none() {
             self.yaml = Some(cx.new(|cx| {
                 let (namespace, name) = (&self.namespace, &self.name);
                 YamlView::new(&self.backend, &self.cluster, namespace, name, window, cx)
@@ -237,7 +217,7 @@ impl PodView {
     }
 
     fn page_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let page = self.page();
+        let page = self.page;
         TabBar::new("pages")
             .underline()
             .flex_shrink_0()
@@ -295,36 +275,6 @@ impl PodView {
             .px_3()
             .pt_2()
             .pb_1()
-            .child(
-                div()
-                    .h_flex()
-                    .flex_shrink_0()
-                    .self_start()
-                    .child(
-                        Button::new("go-back")
-                            .ghost()
-                            .small()
-                            .icon(IconName::ArrowLeft)
-                            .accessibility_label("Back")
-                            .tooltip("Back")
-                            .disabled(!self.history.can_back())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.go_back(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("go-forward")
-                            .ghost()
-                            .small()
-                            .icon(IconName::ArrowRight)
-                            .accessibility_label("Forward")
-                            .tooltip("Forward")
-                            .disabled(!self.history.can_forward())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.go_forward(window, cx);
-                            })),
-                    ),
-            )
             .child(
                 div()
                     .v_flex()
@@ -669,7 +619,7 @@ impl Focusable for PodView {
 impl Render for PodView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_loading = self.details.is_none() && self.state == WatchState::Loading;
-        let page = match self.page() {
+        let page = match self.page {
             Page::Overview => None,
             Page::Logs => self.logs.clone().map(AnyView::from),
             Page::Yaml => self.yaml.clone().map(AnyView::from),

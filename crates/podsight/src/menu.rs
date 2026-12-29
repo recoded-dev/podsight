@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, actions};
 
 use crate::{
-    cluster_view::{self, GoBack, GoForward},
+    cluster_view,
     workspaces::{self, Close, NewWorkspace},
 };
 
@@ -37,10 +37,6 @@ pub fn init(cx: &mut App) {
         Menu::new("File").items([
             MenuItem::action("New Workspace", NewWorkspace),
             MenuItem::action("Close Tab or Workspace", Close),
-        ]),
-        Menu::new("Go").items([
-            MenuItem::action("Back", GoBack),
-            MenuItem::action("Forward", GoForward),
         ]),
         // macOS adds its own items to a menu with this name.
         Menu::new("Window"),
