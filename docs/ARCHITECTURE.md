@@ -62,7 +62,7 @@ Ages and health also change without news from the cluster, so `ClusterView` refr
 
 ## Errors
 
-`LogStream` follows what one container writes. It asks Kubernetes for the time of each line, so that it can continue where it was after a lost connection or a restart of the container, without repeating or missing lines. Lines are never written to disk or to `tracing`, because they can hold passwords. `LogView` shows them in gpui-kit's `Editor`, which was measured first: with 10,000 lines of 175 characters, adding lines takes about 2 ms and drawing a frame less than 5 ms. While the user scrolls up or has text selected, `LogView` holds new lines back, so the text under the pointer never moves.
+`LogStream` follows what one container writes. It asks Kubernetes for the time of each line, so that it can continue where it was after a lost connection or a restart of the container, without repeating or missing lines. Lines are never written to disk or to `tracing`, because they can hold passwords. `LogView` shows them in gpui-kit's `Editor`, which was measured first: with 10,000 lines of 175 characters, adding lines takes about 2 ms and drawing a frame less than 5 ms. While the user scrolls up, has text selected or searches, `LogView` holds new lines back, so the text under the pointer never moves.
 
 `PodView` keeps a `History` of the pages that were opened in it, for back and forward. A page keeps its state while another one is on screen.
 

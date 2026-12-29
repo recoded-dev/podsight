@@ -1,8 +1,8 @@
 use std::{rc::Rc, sync::Arc, time::SystemTime};
 
 use gpui_kit::{
-    App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, Role, ScrollHandle, SharedString, Styled, Task, Window,
+    App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    IntoElement, ParentElement, Render, Role, ScrollHandle, SharedString, Styled, Task, Window,
     base::{History, TestSupportExt},
     component::{
         ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
@@ -193,6 +193,17 @@ impl PodView {
     pub fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.history.forward().is_some() {
             self.show_page(window, cx);
+        }
+    }
+
+    /// Starts to search in the page on screen. Returns whether that is possible.
+    pub fn search(&mut self, cx: &mut Context<Self>) -> bool {
+        match (self.page(), &self.logs) {
+            (Page::Logs, Some(logs)) => {
+                logs.update(cx, LogView::search);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -422,7 +433,7 @@ impl PodView {
             )
     }
 
-    fn overview(&self, details: &PodDetails, cx: &App) -> impl IntoElement + use<> {
+    fn overview(&self, details: &PodDetails, cx: &Context<Self>) -> impl IntoElement + use<> {
         let pod = &details.row;
         let now = SystemTime::now();
         let age = pod.age(now).map(|age| format!("{age} ago"));
@@ -440,7 +451,16 @@ impl PodView {
         div()
             .v_flex()
             .gap_5()
-            .children(explanation.map(|explanation| explanation_box(&explanation, cx)))
+            .children(explanation.map(|explanation| {
+                let logs = explanation.logs.clone();
+                let show_logs = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.open(Page::Logs, window, cx);
+                    if let (Some(view), Some(logs)) = (&this.logs, &logs) {
+                        view.update(cx, |view, cx| view.show(logs.clone(), window, cx));
+                    }
+                });
+                explanation_box(&explanation, show_logs, cx)
+            }))
             .child(
                 div()
                     .v_flex()

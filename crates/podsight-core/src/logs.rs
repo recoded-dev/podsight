@@ -4,7 +4,7 @@
 //! `tracing`.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     pin::pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -35,6 +35,15 @@ const MAX_LINE_BYTES: usize = 10_000;
 /// A container that stopped usually starts again, or the connection only
 /// reached its maximum age. So look once more after this time.
 const SECOND_LOOK: Duration = Duration::from_secs(2);
+
+/// Which of a pod's logs to read. Kubernetes keeps those of two runs of each
+/// container.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogSource {
+    pub container: String,
+    /// From before the container was last started again.
+    pub is_previous: bool,
+}
 
 /// The newest lines, oldest first. Drops the oldest ones above a maximum.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -151,17 +160,19 @@ pub(crate) fn follow(
     client: Client,
     namespace: &str,
     pod: &str,
-    container: &str,
+    source: LogSource,
     limit: Duration,
 ) -> LogStream {
     let shared = Arc::<Shared>::default();
     let follower = Follower {
         api: Api::namespaced(client, namespace),
         pod: pod.to_owned(),
-        container: container.to_owned(),
+        source,
         limit,
         shared: shared.clone(),
-        last: None,
+        newest: None,
+        recent: HashSet::new(),
+        repeats: HashSet::new(),
         live_since: None,
     };
     LogStream {
@@ -173,11 +184,16 @@ pub(crate) fn follow(
 struct Follower {
     api: Api<Pod>,
     pod: String,
-    container: String,
+    source: LogSource,
     limit: Duration,
     shared: Arc<Shared>,
-    /// When the last line was written.
-    last: Option<Timestamp>,
+    /// The newest time of a line. Not always that of the last line: normal and
+    /// error output are recorded apart, and can arrive in another order.
+    newest: Option<Timestamp>,
+    /// The lines from the same second as the newest one, or later.
+    recent: HashSet<(Timestamp, String)>,
+    /// Those of them that come again on this connection.
+    repeats: HashSet<(Timestamp, String)>,
     /// When the current connection started to deliver.
     live_since: Option<Instant>,
 }
@@ -208,6 +224,9 @@ impl Follower {
                 Ok(End::Resumed) => continue,
                 Ok(End::Closed) => {
                     self.send(LogState::Ended);
+                    if self.source.is_previous {
+                        return;
+                    }
                     if has_looked_twice {
                         shared.resume.notified().await;
                         has_looked_twice = false;
@@ -252,12 +271,14 @@ impl Follower {
     async fn read(&mut self) -> Result<End> {
         // With a time, Kubernetes counts in whole seconds. So the lines from
         // the same second come again, and `add` leaves them out.
+        self.repeats = self.recent.clone();
         let params = LogParams {
-            container: Some(self.container.clone()),
-            follow: true,
+            container: Some(self.source.container.clone()),
+            follow: !self.source.is_previous,
+            previous: self.source.is_previous,
             timestamps: true,
-            since_time: self.last,
-            tail_lines: self.last.is_none().then_some(FIRST_LINES),
+            since_time: self.newest,
+            tail_lines: self.newest.is_none().then_some(FIRST_LINES),
             ..LogParams::default()
         };
         let stream = timeout(self.limit, self.api.log_stream(&self.pod, &params))
@@ -310,10 +331,19 @@ impl Follower {
                 // Kubernetes itself has something to say.
                 Err(_) => (None, line.as_str()),
             };
-            if at.is_some() && at <= self.last {
-                continue;
+            if let Some(at) = at {
+                let entry = (at, text.to_owned());
+                if self.repeats.remove(&entry) {
+                    continue;
+                }
+                let newest = self.newest.map_or(at, |newest| newest.max(at));
+                if self.newest.map(|it| it.as_second()) != Some(newest.as_second()) {
+                    self.recent
+                        .retain(|(at, _)| at.as_second() >= newest.as_second());
+                }
+                self.newest = Some(newest);
+                self.recent.insert(entry);
             }
-            self.last = at.or(self.last);
             news.lines.push(plain(text));
         }
     }

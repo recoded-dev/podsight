@@ -4,7 +4,8 @@ use std::{
 };
 
 use crate::{
-    Container, ContainerRole, ContainerState, Exit, Health, PodDetails, PodEvent, newest_first,
+    Container, ContainerRole, ContainerState, Exit, Health, LogSource, PodDetails, PodEvent,
+    newest_first,
 };
 
 /// Why a pod has a problem, for someone who doesn't know Kubernetes well.
@@ -14,14 +15,7 @@ pub struct Explanation {
     pub cause: String,
     pub next_step: String,
     /// The output that says more.
-    pub logs: Option<LogsHint>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LogsHint {
-    pub container: String,
-    /// From before the container was started again.
-    pub is_previous: bool,
+    pub logs: Option<LogSource>,
 }
 
 /// Returns `None` if nothing is wrong, or if it is too early to tell.
@@ -281,7 +275,7 @@ fn crash(container: &Container, events: &[Arc<PodEvent>]) -> Option<Explanation>
         return None;
     }
     let who = subject(container);
-    let logs = Some(LogsHint {
+    let logs = Some(LogSource {
         container: container.name.clone(),
         is_previous,
     });
@@ -440,7 +434,7 @@ fn failed_probe(
         title: title.to_owned(),
         cause: format!("{who} does not pass its check, {meaning}.{detail}"),
         next_step: step.to_owned(),
-        logs: Some(LogsHint {
+        logs: Some(LogSource {
             container: container.name.clone(),
             is_previous: container.state == ContainerState::Running,
         }),
@@ -453,7 +447,7 @@ fn not_ready(container: &Container, events: &[Arc<PodEvent>]) -> Option<Explanat
         return None;
     }
     let who = subject(container);
-    let hint = Some(LogsHint {
+    let hint = Some(LogSource {
         container: container.name.clone(),
         is_previous: false,
     });
@@ -746,7 +740,7 @@ mod tests {
         let logs = |failure: &Value| explain_json(failure).expect("a crash").logs;
         let hint = |is_previous| {
             let container = "app".to_owned();
-            Some(LogsHint {
+            Some(LogSource {
                 container,
                 is_previous,
             })

@@ -17,7 +17,7 @@ use tokio::{
 use kube::Client;
 
 use crate::{
-    Contexts, Error, LogStream, PodDetails, PodEvent, PodWatch, Result, Watch, logs,
+    Contexts, Error, LogSource, LogStream, PodDetails, PodEvent, PodWatch, Result, Watch, logs,
     shell_path::ShellPath, watch,
 };
 
@@ -161,7 +161,7 @@ impl Backend {
         cluster: &Cluster,
         namespace: &str,
         pod: &str,
-        container: &str,
+        source: LogSource,
     ) -> LogStream {
         let client = cluster.client.clone();
         logs::follow(
@@ -169,7 +169,7 @@ impl Backend {
             client,
             namespace,
             pod,
-            container,
+            source,
             self.list_limit(cluster),
         )
     }

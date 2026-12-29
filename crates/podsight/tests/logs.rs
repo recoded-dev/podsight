@@ -20,6 +20,9 @@ async fn open_logs(cx: &mut TestAppContext, server: &FakeCluster) -> AnyWindowHa
     window
 }
 
+/// Crashed, and runs again since a moment ago.
+const RESTARTED: &str = r#"{"phase":"Running","containerStatuses":[{"name":"app","image":"","imageID":"","ready":false,"restartCount":3,"state":{"running":{}},"lastState":{"terminated":{"exitCode":1,"reason":"Error"}}}]}"#;
+
 fn running() -> FakeCluster {
     let server = FakeCluster::start();
     server.put_pod("shop", "web", RUNNING);
@@ -120,6 +123,50 @@ async fn the_text_keeps_still_while_the_user_reads(cx: &mut TestAppContext) {
     click(cx, window, "log-end");
     wait_for_label(cx, window, "log-status", "302 lines");
     assert_eq!(label(cx, window, "log-end"), "");
+}
+
+#[gpui_kit::test]
+async fn an_explanation_leads_to_the_logs_from_before_the_crash(cx: &mut TestAppContext) {
+    let server = FakeCluster::start();
+    server.put_pod("shop", "web", RESTARTED);
+    server.write_log("shop", "web", "cannot read config.json");
+    server.restart_log("shop", "web");
+    server.write_log("shop", "web", "starting");
+    let window = open(cx, contexts(&server.url)).await;
+    click(cx, window, "context-kind-dev");
+    wait_for_label(cx, window, "pod-count", "1");
+    click(cx, window, ("row", 1_usize));
+    wait_for_label(cx, window, "explanation", "The program keeps crashing");
+    click(cx, window, "show-logs");
+    wait_for_label(cx, window, "log-run", "Before the last restart");
+    wait_for_label(cx, window, "log-status", "1 line");
+    assert_eq!(copy_all(cx, window), "cannot read config.json");
+
+    click(cx, window, "go-back");
+    cx.run_until_parked();
+    assert!(label(cx, window, "explanation").starts_with("The program keeps crashing"));
+}
+
+#[gpui_kit::test]
+async fn the_logs_can_be_searched(cx: &mut TestAppContext) {
+    let server = running();
+    server.write_log("shop", "web", "one error");
+    let window = open_logs(cx, &server).await;
+    wait_for_label(cx, window, "log-status", "1 line");
+    // The focus is still in the list of pods.
+    press(cx, window, &["secondary-f"]);
+    with_window(cx, window, |window, cx| window.input("error", cx));
+    cx.run_until_parked();
+    press(cx, window, &["enter"]);
+    server.write_log("shop", "web", "another error");
+    // It waits, because it would move the match that the user looks at.
+    wait_for_label(cx, window, "log-end", "1 new line");
+
+    press(cx, window, &["escape"]);
+    wait_for_label(cx, window, "log-status", "2 lines");
+    assert_eq!(label(cx, window, "log-end"), "");
+    press(cx, window, &["escape"]);
+    assert_eq!(label(cx, window, "details-of"), "");
 }
 
 #[gpui_kit::test]

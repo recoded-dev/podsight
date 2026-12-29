@@ -1,8 +1,8 @@
 use std::{rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Pixels,
-    Render, Role, SharedString, Size, Styled, Subscription, Task, Window,
+    App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable, IntoElement,
+    ParentElement, Pixels, Render, Role, SharedString, Size, Styled, Subscription, Task, Window,
     base::{ElementExt, TestSupportExt},
     component::{
         ActiveTheme, Icon, IconName, Sizable, StyledExt,
@@ -16,8 +16,8 @@ use gpui_kit::{
     rems,
 };
 use podsight_core::{
-    Backend, Cluster, ContainerRole, ContainerState, LogLines, LogNews, LogState, LogStream,
-    PodDetails,
+    Backend, Cluster, ContainerRole, ContainerState, LogLines, LogNews, LogSource, LogState,
+    LogStream, PodDetails,
 };
 
 /// How far from the end, in pixels, still counts as the end. Rounding can cause
@@ -25,14 +25,14 @@ use podsight_core::{
 const END: f64 = 2.;
 
 /// What one container of a pod writes. Follows the end, but keeps still while
-/// the user reads something above it or selects text.
+/// the user reads something above it, selects text or searches.
 pub struct LogView {
     backend: Rc<Backend>,
     cluster: Cluster,
     /// Missing until the pod is loaded.
     pod: Option<Arc<PodDetails>>,
-    /// The name of the container on screen.
-    container: Option<SharedString>,
+    /// What is on screen.
+    source: Option<LogSource>,
     stream: Option<Following>,
     state: LogState,
     editor: Entity<EditorState>,
@@ -73,7 +73,7 @@ impl LogView {
             backend: backend.clone(),
             cluster: cluster.clone(),
             pod: None,
-            container: None,
+            source: None,
             stream: None,
             state: LogState::Loading,
             count: 0,
@@ -89,10 +89,14 @@ impl LogView {
     /// Call this with everything new about the pod.
     pub fn set_pod(&mut self, pod: &Arc<PodDetails>, window: &mut Window, cx: &mut Context<Self>) {
         self.pod = Some(pod.clone());
-        if self.container.is_none()
+        if self.source.is_none()
             && let Some(container) = pod.container_to_read()
         {
-            self.show(container.name.clone().into(), window, cx);
+            let source = LogSource {
+                container: container.name.clone(),
+                is_previous: false,
+            };
+            self.show(source, window, cx);
         }
         let has_ended = matches!(self.state, LogState::Ended | LogState::NoLogs { .. });
         if has_ended && self.is_running() {
@@ -111,23 +115,24 @@ impl LogView {
     fn is_running(&self) -> bool {
         let containers = self.pod.iter().flat_map(|pod| &pod.containers);
         containers.into_iter().any(|container| {
-            let is_shown = self.container.as_ref();
-            is_shown.is_some_and(|name| *name == container.name)
+            let source = self.source.as_ref();
+            source.is_some_and(|source| source.container == container.name)
                 && container.state == ContainerState::Running
         })
     }
 
-    fn show(&mut self, container: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show(&mut self, source: LogSource, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pod) = &self.pod else {
             return;
         };
         let row = &pod.row;
-        let stream =
-            Rc::new(
-                self.backend
-                    .follow_logs(&self.cluster, &row.namespace, &row.name, &container),
-            );
-        self.container = Some(container);
+        let stream = Rc::new(self.backend.follow_logs(
+            &self.cluster,
+            &row.namespace,
+            &row.name,
+            source.clone(),
+        ));
+        self.source = Some(source);
         self.state = LogState::Loading;
         self.count = 0;
         self.held = LogLines::default();
@@ -154,14 +159,21 @@ impl LogView {
     fn receive(&mut self, news: LogNews, window: &mut Window, cx: &mut Context<Self>) {
         self.state = news.state;
         self.held.append(news.lines);
-        if self.is_at_end && !self.has_selection(cx) {
+        if self.is_at_end && !self.is_in_use(cx) {
             self.add_held(window, cx);
         }
         cx.notify();
     }
 
-    fn has_selection(&self, cx: &App) -> bool {
-        !self.editor.read(cx).selected_range().is_empty()
+    /// New lines would move what the user looks at.
+    fn is_in_use(&self, cx: &App) -> bool {
+        let editor = self.editor.read(cx);
+        !editor.selected_range().is_empty() || editor.search_session().open
+    }
+
+    pub fn search(&mut self, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.open_search(false, cx));
     }
 
     /// Moves the lines that were held to the editor, and shows the end.
@@ -224,7 +236,7 @@ impl LogView {
             self.is_at_end = editor.content_height_f64() + scroll <= height + END;
             cx.notify();
         }
-        if self.is_at_end && !self.held.is_empty() && !self.has_selection(cx) {
+        if self.is_at_end && !self.held.is_empty() && !self.is_in_use(cx) {
             // The editor is still busy with the change.
             cx.defer_in(window, Self::add_held);
         }
@@ -243,24 +255,43 @@ impl LogView {
                 (name, title)
             })
             .collect();
+        let source = self.source.clone()?;
+        // Kubernetes only has an earlier run after the container started again.
+        let has_previous = source.is_previous
+            || self.pod.iter().any(|pod| {
+                let mut containers = pod.containers.iter();
+                containers.any(|it| it.name == source.container && it.restarts > 0)
+            });
         let lines = match self.count {
             1 => "1 line".to_owned(),
             count => format!("{} lines", grouped(count)),
         };
         let status = match &self.state {
             LogState::Loading => "Loading…".to_owned(),
-            LogState::Ended if self.count > 0 => format!("The container stopped. {lines}"),
+            LogState::Ended if self.count > 0 && !source.is_previous => {
+                format!("The container stopped. {lines}")
+            }
             _ if self.count > 0 => lines,
             _ => String::new(),
         };
-        if containers.len() < 2 && status.is_empty() {
+        if containers.len() < 2 && !has_previous && status.is_empty() {
             return None;
         }
-        let current = self.container.clone().unwrap_or_default();
+        let current = source.container.clone();
         let this = cx.weak_entity();
+        let choose = move |source: LogSource| {
+            let this = this.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                let source = source.clone();
+                this.update(cx, |this, cx| this.show(source, window, cx))
+                    .ok();
+            }
+        };
+        let choose_run = choose.clone();
         let toolbar = div()
             .h_flex()
             .flex_shrink_0()
+            .flex_wrap()
             .gap_2()
             .px_3()
             .py_2()
@@ -274,20 +305,56 @@ impl LogView {
                         .dropdown_caret(true)
                         .dropdown_menu(move |menu, _, _| {
                             containers.iter().fold(menu, |menu, (name, title)| {
-                                let (this, name) = (this.clone(), name.clone());
+                                let source = LogSource {
+                                    container: name.to_string(),
+                                    is_previous: false,
+                                };
                                 menu.item(
                                     PopupMenuItem::new(title.clone())
-                                        .checked(name == current)
-                                        .on_click(move |_, window, cx| {
-                                            let name = name.clone();
-                                            this.update(cx, |this, cx| {
-                                                this.show(name, window, cx);
-                                            })
-                                            .ok();
-                                        }),
+                                        .checked(*name == current)
+                                        .on_click(choose(source)),
                                 )
                             })
                         }),
+                )
+            })
+            .when(has_previous, |toolbar| {
+                let name = |is_previous| {
+                    if is_previous {
+                        "Before the last restart"
+                    } else {
+                        "Since the last restart"
+                    }
+                };
+                toolbar.child(
+                    Button::new("log-run")
+                        .outline()
+                        .small()
+                        .label(name(source.is_previous))
+                        .dropdown_caret(true)
+                        .dropdown_menu(move |menu, _, _| {
+                            [false, true].into_iter().fold(menu, |menu, is_previous| {
+                                let container = source.container.clone();
+                                let item = PopupMenuItem::new(name(is_previous))
+                                    .checked(is_previous == source.is_previous)
+                                    .on_click(choose_run(LogSource {
+                                        container,
+                                        is_previous,
+                                    }));
+                                menu.item(item)
+                            })
+                        }),
+                )
+            })
+            .when(self.count > 0, |toolbar| {
+                toolbar.child(
+                    Button::new("log-search")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Search)
+                        .accessibility_label("Search in these logs")
+                        .tooltip("Search in these logs")
+                        .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
                 )
             })
             .child(div().flex_1())
@@ -340,7 +407,13 @@ impl LogView {
             LogState::Live => "The container has not written anything yet.".into(),
             LogState::Ended => "The container stopped without writing anything.".into(),
             LogState::NoLogs { message } => {
-                format!("There are no logs yet. Kubernetes says: {message}").into()
+                let is_previous = self.source.as_ref().is_some_and(|it| it.is_previous);
+                let title = if is_previous {
+                    "Kubernetes no longer has these logs."
+                } else {
+                    "There are no logs yet."
+                };
+                format!("{title} Kubernetes says: {message}").into()
             }
             LogState::Loading | LogState::Reconnecting { .. } | LogState::Stopped { .. } => {
                 return None;

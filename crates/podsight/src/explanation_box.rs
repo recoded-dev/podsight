@@ -1,7 +1,7 @@
 use gpui_kit::{
-    App, IntoElement, ParentElement, Role, Styled,
+    App, ClickEvent, IntoElement, ParentElement, Role, Styled, Window,
     base::TestSupportExt,
-    component::{ActiveTheme, IconName, StyledExt},
+    component::{ActiveTheme, IconName, Sizable, StyledExt, button::Button},
     div,
     prelude::*,
 };
@@ -9,8 +9,16 @@ use podsight_core::Explanation;
 
 use crate::text::{line_icon, text};
 
-/// What is wrong with a pod and what to do about it.
-pub fn explanation_box(explanation: &Explanation, cx: &App) -> impl IntoElement + use<> {
+/// What is wrong with a pod and what to do about it. `show_logs` opens the logs
+/// that the explanation is about, if it is about any.
+pub fn explanation_box<F>(
+    explanation: &Explanation,
+    show_logs: F,
+    cx: &App,
+) -> impl IntoElement + use<F>
+where
+    F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+{
     let theme = cx.theme();
     let next_step = format!("Next step: {}", explanation.next_step);
     div()
@@ -38,6 +46,19 @@ pub fn explanation_box(explanation: &Explanation, cx: &App) -> impl IntoElement 
                 .gap_2()
                 .child(div().font_semibold().child(explanation.title.clone()))
                 .child(text("cause", explanation.cause.clone()))
-                .child(text("next-step", next_step)),
+                .child(text("next-step", next_step))
+                .children(explanation.logs.as_ref().map(|logs| {
+                    let label = if logs.is_previous {
+                        "Show the logs from before the restart"
+                    } else {
+                        "Show the logs"
+                    };
+                    Button::new("show-logs")
+                        .outline()
+                        .small()
+                        .self_start()
+                        .label(label)
+                        .on_click(show_logs)
+                })),
         )
 }

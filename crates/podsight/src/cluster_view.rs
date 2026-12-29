@@ -42,7 +42,8 @@ actions!(
         GoBack,
         GoForward,
         NextTab,
-        PreviousTab
+        PreviousTab,
+        Search
     ]
 );
 
@@ -58,6 +59,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-tab", NextTab, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(KEY_CONTEXT)),
     ]);
+    bind_in(cx, Some(KEY_CONTEXT), "secondary-f", Search);
     // Text fields use the same keys to indent, which makes no sense here.
     for context in [KEY_CONTEXT, "Cluster > Input"] {
         bind_in(cx, Some(context), "secondary-[", GoBack);
@@ -931,6 +933,12 @@ impl Render for ClusterView {
                 if let Some(view) = this.visible_details() {
                     view.clone()
                         .update(cx, |view, cx| view.go_forward(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Search, _, cx| {
+                let view = this.visible_details().cloned();
+                if !view.is_some_and(|view| view.update(cx, PodView::search)) {
+                    cx.propagate();
                 }
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(1, window, cx)))

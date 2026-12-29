@@ -4,7 +4,7 @@ mod fake_cluster;
 mod support;
 
 use fake_cluster::{FakeCluster, PENDING, RUNNING};
-use podsight_core::{Backend, Cluster, LogLines, LogState, LogStream};
+use podsight_core::{Backend, Cluster, LogLines, LogSource, LogState, LogStream};
 use support::{connect, wait};
 
 /// Collects lines until this many arrived and the state is right.
@@ -18,9 +18,17 @@ fn wait_until(stream: &LogStream, lines: &mut LogLines, count: usize, state: &Lo
     }
 }
 
+fn source(is_previous: bool) -> LogSource {
+    let container = "app".to_owned();
+    LogSource {
+        container,
+        is_previous,
+    }
+}
+
 fn follow(server: FakeCluster) -> (FakeCluster, Backend, Cluster, LogStream) {
     let (server, backend, cluster) = connect(server);
-    let stream = backend.follow_logs(&cluster, "shop", "web", "app");
+    let stream = backend.follow_logs(&cluster, "shop", "web", source(false));
     (server, backend, cluster, stream)
 }
 
@@ -63,9 +71,10 @@ fn no_line_is_lost_or_repeated_after_a_break() {
     // Within one second, which is all that Kubernetes looks at.
     server.write_log("shop", "web", "one");
     server.write_log("shop", "web", "two");
+    server.write_log_behind("shop", "web", "an error");
     let (server, _backend, _cluster, stream) = follow(server);
     let mut lines = LogLines::default();
-    wait_until(&stream, &mut lines, 2, &LogState::Live);
+    wait_until(&stream, &mut lines, 3, &LogState::Live);
 
     server.stop();
     loop {
@@ -73,10 +82,14 @@ fn no_line_is_lost_or_repeated_after_a_break() {
             break;
         }
     }
+    server.write_log_behind("shop", "web", "another error");
     server.write_log("shop", "web", "three");
     server.start_again();
-    wait_until(&stream, &mut lines, 3, &LogState::Live);
-    assert_eq!(texts(&lines), ["one", "two", "three"]);
+    wait_until(&stream, &mut lines, 5, &LogState::Live);
+    assert_eq!(
+        texts(&lines),
+        ["one", "two", "an error", "another error", "three"]
+    );
 }
 
 #[test]
@@ -125,4 +138,22 @@ fn says_which_permission_is_missing() {
             message: "you are not allowed to read the logs in namespace shop".to_owned()
         }
     );
+}
+
+#[test]
+fn reads_what_was_written_before_the_container_started_again() {
+    let server = FakeCluster::start();
+    server.put_pod("shop", "web", RUNNING);
+    let (server, backend, cluster) = connect(server);
+    let stream = backend.follow_logs(&cluster, "shop", "web", source(true));
+    assert!(matches!(wait(stream.next()).state, LogState::NoLogs { .. }));
+
+    server.write_log("shop", "web", "starting");
+    server.write_log("shop", "web", "disk full");
+    server.restart_log("shop", "web");
+    server.write_log("shop", "web", "starting again");
+    let stream = backend.follow_logs(&cluster, "shop", "web", source(true));
+    let mut lines = LogLines::default();
+    wait_until(&stream, &mut lines, 2, &LogState::Ended);
+    assert_eq!(texts(&lines), ["starting", "disk full"]);
 }

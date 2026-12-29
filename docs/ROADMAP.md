@@ -30,7 +30,7 @@ Finish milestones in order. Each ends in something usable.
 - [x] Explanations for `Pending`, `ImagePullBackOff`, `CrashLoopBackOff`, `OOMKilled` and failing probes
 - [x] Open details in a tab of their own
 - [x] Streaming logs with container choice, and back and forward between logs and overview
-- [ ] Search in logs, and previous-container logs
+- [x] Search in logs, and previous-container logs
 - [ ] Read-only YAML with highlighting
 
 **Done when:** for each failure above, a test manifest in `dev/failures/` produces an explanation that names the cause and a next step.

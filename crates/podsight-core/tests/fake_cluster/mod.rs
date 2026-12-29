@@ -57,6 +57,8 @@ struct State {
 struct Log {
     /// Each starts with the time.
     lines: Vec<String>,
+    /// Those from before the container started again.
+    previous: Vec<String>,
     /// The container stopped, so nobody can follow its log anymore.
     is_closed: bool,
 }
@@ -125,11 +127,21 @@ impl FakeCluster {
 
     /// Lets the container write a line. It starts again if it had stopped.
     pub fn write_log(&self, namespace: &str, pod: &str, line: &str) {
+        self.shared.change(|state| state.lines += 1);
+        self.write_line(namespace, pod, line, 5);
+    }
+
+    /// Writes a line that Kubernetes gives an earlier time than the one before.
+    /// This happens when a program writes to its normal and its error output.
+    pub fn write_log_behind(&self, namespace: &str, pod: &str, line: &str) {
+        self.write_line(namespace, pod, line, 0);
+    }
+
+    fn write_line(&self, namespace: &str, pod: &str, line: &str, hundredths: u8) {
         self.shared.change(|state| {
-            let tenths = state.lines;
-            state.lines += 1;
+            let tenths = state.lines - 1;
             let time = format!(
-                "2026-01-01T12:{:02}:{:02}.{}00000000Z",
+                "2026-01-01T12:{:02}:{:02}.{}{hundredths}0000000Z",
                 tenths / 600,
                 tenths / 10 % 60,
                 tenths % 10
@@ -137,6 +149,15 @@ impl FakeCluster {
             let log = state.log(namespace, pod);
             log.is_closed = false;
             log.lines.push(format!("{time} {line}"));
+        });
+    }
+
+    /// Starts a new log, as when the container starts again.
+    pub fn restart_log(&self, namespace: &str, pod: &str) {
+        self.shared.change(|state| {
+            let log = state.log(namespace, pod);
+            log.previous = std::mem::take(&mut log.lines);
+            log.is_closed = false;
         });
     }
 
@@ -370,6 +391,15 @@ impl Shared {
             None => Some(("404 Not Found", 404, format!("pods {pod} not found"))),
             Some(object) if object.contains(PENDING) => {
                 let message = format!("container app in pod {pod} is waiting to start");
+                Some(("400 Bad Request", 400, message))
+            }
+            Some(_) if query.contains("previous=true") => {
+                let previous = state.log(namespace, pod).previous.clone();
+                if !previous.is_empty() {
+                    drop(state);
+                    return respond(&mut stream, "200 OK", &previous.join("\n"));
+                }
+                let message = format!("previous terminated container app in pod {pod} not found");
                 Some(("400 Bad Request", 400, message))
             }
             Some(_) => None,
