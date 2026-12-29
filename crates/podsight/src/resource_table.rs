@@ -194,7 +194,7 @@ fn arrange(
 /// The user sorted the table, so it needs a [`TableState::refresh`].
 pub struct Sorted;
 
-impl EventEmitter<Sorted> for TableState<PodTable> {}
+impl EventEmitter<Sorted> for TableState<ResourceTable> {}
 
 /// The user clicked a pod.
 #[derive(Clone)]
@@ -205,10 +205,10 @@ pub struct Clicked {
     pub in_tab: bool,
 }
 
-impl EventEmitter<Clicked> for TableState<PodTable> {}
+impl EventEmitter<Clicked> for TableState<ResourceTable> {}
 
 /// The rows and columns of the pod table.
-pub struct PodTable {
+pub struct ResourceTable {
     pods: Vec<Arc<PodRow>>,
     usages: Usages,
     /// Why there is no usage, if there is a reason.
@@ -230,7 +230,7 @@ pub struct PodTable {
     pub is_compact: bool,
 }
 
-impl PodTable {
+impl ResourceTable {
     pub fn new() -> Self {
         Self {
             pods: Vec::new(),
@@ -366,7 +366,7 @@ impl PodTable {
     }
 }
 
-impl TableDelegate for PodTable {
+impl TableDelegate for ResourceTable {
     fn columns_count(&self, _: &App) -> usize {
         if self.is_compact {
             COMPACT.len()
