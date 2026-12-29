@@ -54,9 +54,9 @@ This app holds credentials for real clusters.
 
 ## Working style
 
-- One milestone item per branch and pull request. Keep changes small enough to review.
+- One milestone item per commit, small enough to review. The maintainer's work goes straight to `main`, without a branch or pull request, once the three checks above pass. Afterwards, look at CI: it also tests Linux and Windows. Everyone else follows `CONTRIBUTING.md`.
 - Conventional Commits: `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`.
 - Update `CHANGELOG.md` for anything a user would notice.
 - Ask before adding a dependency. Say what it replaces and check its license against `deny.toml`.
 - Record decisions that are costly to reverse as a new file in `docs/adr/`.
-- The maintainer is learning both Rust GUI work and Kubernetes. Explain the reasoning behind non-obvious choices in the pull request.
+- The maintainer is learning both Rust GUI work and Kubernetes. Explain the reasoning behind non-obvious choices in the commit message, and in the pull request if there is one.
