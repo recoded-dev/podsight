@@ -259,7 +259,9 @@ impl LogView {
         if scroll != self.scroll {
             self.scroll = scroll;
             let height = f64::from(f32::from(editor.input_bounds().size.height));
-            self.is_at_end = editor.content_height_f64() + scroll <= height + END;
+            // Removing all lines scrolls too, before the new height is known.
+            self.is_at_end =
+                self.count == 0 || editor.content_height_f64() + scroll <= height + END;
             cx.notify();
         }
         if self.is_at_end && !self.held.is_empty() && !self.is_in_use(cx) {

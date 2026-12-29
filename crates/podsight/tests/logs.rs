@@ -188,6 +188,37 @@ async fn all_containers_can_be_read_together(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn new_lines_appear_after_clearing_a_long_log(cx: &mut TestAppContext) {
+    let server = running();
+    for n in 0..200 {
+        server.write_log("shop", "web", &format!("line {n}"));
+    }
+    let window = open_logs(cx, &server).await;
+    wait_for_label(cx, window, "log-status", "200 lines");
+    click(cx, window, "log-clear");
+    server.write_log("shop", "web", "new");
+    wait_for_label(cx, window, "log-status", "1 line");
+    assert_eq!(copy_all(cx, window), "new");
+}
+
+#[gpui_kit::test]
+async fn another_container_appears_after_a_long_log(cx: &mut TestAppContext) {
+    let server = FakeCluster::start();
+    server.put_pod_with_spec("shop", "web", TWO_CONTAINERS, RUNNING);
+    for n in 0..200 {
+        server.write_log("shop", "web", &format!("line {n}"));
+    }
+    server.write_log("shop", "web/proxy", "listening");
+    let window = open_logs(cx, &server).await;
+    wait_for_label(cx, window, "log-status", "200 lines");
+    click(cx, window, "log-container");
+    cx.run_until_parked();
+    press(cx, window, &["down", "enter"]);
+    wait_for_label(cx, window, "log-container", "Container: proxy");
+    wait_for_label(cx, window, "log-status", "1 line");
+}
+
+#[gpui_kit::test]
 async fn logs_can_be_cleared(cx: &mut TestAppContext) {
     let server = running();
     server.write_log("shop", "web", "old");
