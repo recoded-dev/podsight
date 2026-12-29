@@ -11,7 +11,8 @@ use std::{
 
 use gpui_kit::{TestAppContext, test::TestWindowExt};
 use support::{
-    click, contexts, fake_cluster::FakeCluster, label, open, wait_for_label, with_window,
+    click, contexts, fake_cluster::FakeCluster, label, named_contexts, open, wait_for_label,
+    with_window,
 };
 
 const PROMPT: &str = "From your kubeconfig. PodSight connects only to the one you pick.";
@@ -107,4 +108,30 @@ async fn cancelling_stops_the_connection_attempt(cx: &mut TestAppContext) {
         events.recv_timeout(Duration::from_secs(5)),
         Ok(SilentServerEvent::ConnectionClosed)
     );
+}
+
+#[gpui_kit::test]
+async fn another_cluster_is_chosen_on_the_start_page(cx: &mut TestAppContext) {
+    let dev = FakeCluster::start();
+    let staging = FakeCluster::start();
+    let servers = [("kind-dev", &*dev.url), ("shop-staging", &*staging.url)];
+    let window = open(cx, named_contexts(&servers)).await;
+    click(cx, window, "context-kind-dev");
+    wait_for_label(cx, window, "status", "Live");
+    assert_eq!(label(cx, window, "cluster"), "kind-dev");
+
+    click(cx, window, "switch-cluster");
+    assert_eq!(label(cx, window, "status"), PROMPT);
+    cx.run_until_parked();
+    assert!(staging.requests().is_empty());
+
+    // The search field has the focus.
+    with_window(cx, window, |window, cx| window.input("STAG", cx));
+    cx.run_until_parked();
+    with_window(cx, window, |window, _| {
+        assert!(window.try_find("context-kind-dev").is_none());
+    });
+    click(cx, window, "context-shop-staging");
+    wait_for_label(cx, window, "status", "Live");
+    assert_eq!(label(cx, window, "cluster"), "shop-staging");
 }

@@ -6,7 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com) and [Semanti
 
 ### Added
 
-- Choose a context from your kubeconfig, and switch to another one from the sidebar.
+- Choose a context from your kubeconfig on the start page. "Switch cluster" in the sidebar brings you back there.
 - See a cluster's pods, updated live, with the same status words as `kubectl`. Pods that need attention come first: failing ones, and ones that take more than a minute to start or stop.
 - Group pods by health, namespace or node, and filter them by name.
 - Switch between namespaces from the sidebar. If you are not allowed to list them, type the name.

@@ -1,10 +1,15 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    Context, EventEmitter, IntoElement, ParentElement, Render, Role, SharedString, Styled, Task,
-    Window,
+    AppContext, Context, Entity, EventEmitter, Focusable, IntoElement, ParentElement, Render, Role,
+    SharedString, Styled, Subscription, Task, Window,
     base::TestSupportExt,
-    component::{ActiveTheme, Disableable, StyledExt, button::Button, spinner::Spinner},
+    component::{
+        ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
+        button::Button,
+        input::{Input, InputEvent, InputState},
+        spinner::Spinner,
+    },
     div,
     prelude::*,
     rems,
@@ -17,15 +22,17 @@ enum Connection {
     Failed { context: String, message: String },
 }
 
-/// The first screen: pick a context explicitly, so nobody lands in production
+/// The start page: pick a context explicitly, so nobody lands in production
 /// by accident.
 pub struct ClusterPicker {
     backend: Rc<Backend>,
     contexts: Result<Contexts>,
     listed: Vec<ClusterContext>,
+    filter: Entity<InputState>,
     connection: Connection,
     /// Replacing or clearing this cancels the connection attempt.
     _connecting: Option<Task<()>>,
+    _filtered: Subscription,
 }
 
 /// The user picked a cluster and it answered.
@@ -34,21 +41,38 @@ pub struct Connected(pub Cluster);
 impl EventEmitter<Connected> for ClusterPicker {}
 
 impl ClusterPicker {
-    pub fn new(backend: Rc<Backend>, contexts: Result<Contexts>) -> Self {
+    pub fn new(
+        backend: Rc<Backend>,
+        contexts: Result<Contexts>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let listed = contexts.as_ref().map(Contexts::list).unwrap_or_default();
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Find a cluster"));
+        filter.focus_handle(cx).focus(window, cx);
+        let filtered = cx.subscribe(&filter, |_, _, event, cx| {
+            if let InputEvent::Change = event {
+                cx.notify();
+            }
+        });
         Self {
             backend,
             contexts,
             listed,
+            filter,
             connection: Connection::Idle,
             _connecting: None,
+            _filtered: filtered,
         }
     }
 
-    /// The names of all contexts.
-    pub fn names(&self) -> Vec<SharedString> {
-        let names = self.listed.iter().map(|context| &context.name);
-        names.map(SharedString::from).collect()
+    /// Shows all clusters again, ready to type a name.
+    pub fn start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |filter, cx| {
+            filter.set_value("", window, cx);
+        });
+        self.filter.focus_handle(cx).focus(window, cx);
+        self.cancel(cx);
     }
 
     pub fn connect(&mut self, context: String, cx: &mut Context<Self>) {
@@ -148,9 +172,11 @@ impl ClusterPicker {
 impl Render for ClusterPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (status, is_problem) = self.status();
+        let filter = self.filter.read(cx).value().trim().to_lowercase();
         let rows: Vec<_> = self
             .listed
             .iter()
+            .filter(|context| context.name.to_lowercase().contains(&filter))
             .map(|context| self.row(context, cx))
             .collect();
         let cancel = matches!(self.connection, Connection::Connecting { .. }).then(|| {
@@ -194,6 +220,22 @@ impl Render for ClusterPicker {
                         )
                         .children(cancel),
                 )
+                .when(!self.listed.is_empty(), |page| {
+                    page.child(
+                        Input::new(&self.filter)
+                            .id("find-cluster")
+                            .cleanable(true)
+                            .prefix(Icon::new(IconName::Search).small()),
+                    )
+                })
+                .when(rows.is_empty() && !filter.is_empty(), |page| {
+                    page.child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("No cluster has this in its name."),
+                    )
+                })
                 .child(div().v_flex().gap_2().children(rows)),
         )
     }

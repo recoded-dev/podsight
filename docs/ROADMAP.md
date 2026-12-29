@@ -17,6 +17,7 @@ Finish milestones in order. Each ends in something usable.
 - [x] Group pods by health, namespace or node, and filter them by name
 - [x] Namespace switcher that also works when listing namespaces is forbidden
 - [x] Context and namespace always visible
+- [x] Start page to choose a cluster, and the way back to it
 
 **Done when:** a pod created in kind appears without a refresh, restarting the cluster recovers by itself, and a list of 5,000 pods scrolls smoothly.
 
@@ -33,6 +34,7 @@ Finish milestones in order. Each ends in something usable.
 
 - [ ] Deployments, StatefulSets, DaemonSets, Jobs, CronJobs
 - [ ] Services, Ingresses, ConfigMaps, Secrets (masked), Nodes
+- [ ] Namespace overview: how much is in each one and how much needs attention, leading to its pods
 - [ ] Custom resources through API discovery
 - [ ] Links between related resources
 - [ ] Command palette and keyboard navigation

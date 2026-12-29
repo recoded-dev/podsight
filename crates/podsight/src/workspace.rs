@@ -36,7 +36,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let backend = Rc::new(backend);
-        let picker = cx.new(|_| ClusterPicker::new(backend.clone(), contexts));
+        let picker = cx.new(|cx| ClusterPicker::new(backend.clone(), contexts, window, cx));
         let connected = cx.subscribe_in(&picker, window, Self::open);
         window.set_window_title("PodSight");
         Self {
@@ -50,12 +50,11 @@ impl Workspace {
 
     fn open(
         &mut self,
-        picker: &Entity<ClusterPicker>,
+        _: &Entity<ClusterPicker>,
         Connected(cluster): &Connected,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let contexts = picker.read(cx).names();
         window.set_window_title(&format!("{} – PodSight", cluster.context()));
         let namespace = match self.resume.take() {
             Some((context, namespace)) if context == cluster.context() => namespace,
@@ -63,7 +62,7 @@ impl Workspace {
         };
         let view = cx.new(|cx| {
             let backend = self.backend.clone();
-            ClusterView::new(backend, cluster.clone(), namespace, contexts, window, cx)
+            ClusterView::new(backend, cluster.clone(), namespace, window, cx)
         });
         self.cluster = Some(OpenCluster {
             _switched: cx.subscribe_in(&view, window, Self::switch),
@@ -79,17 +78,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let context = match event {
-            ClusterEvent::Switch { context } => context,
-            ClusterEvent::Reconnect { context, namespace } => {
-                self.resume = Some((context.clone(), namespace.clone()));
-                context
-            }
-        };
         window.set_window_title("PodSight");
         self.cluster = None;
-        self.picker
-            .update(cx, |picker, cx| picker.connect(context.clone(), cx));
+        self.picker.update(cx, |picker, cx| {
+            picker.start_over(window, cx);
+            if let ClusterEvent::Reconnect { context, .. } = event {
+                picker.connect(context.clone(), cx);
+            }
+        });
+        self.resume = match event {
+            ClusterEvent::Switch => None,
+            ClusterEvent::Reconnect { context, namespace } => {
+                Some((context.clone(), namespace.clone()))
+            }
+        };
         cx.notify();
     }
 }

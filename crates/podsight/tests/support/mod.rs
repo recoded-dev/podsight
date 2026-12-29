@@ -15,13 +15,27 @@ use podsight_core::{Backend, Contexts};
 
 /// A kubeconfig with one context, `kind-dev`.
 pub fn contexts(server: &str) -> Contexts {
+    named_contexts(&[("kind-dev", server)])
+}
+
+/// A kubeconfig with a context for each name and server. The first is current.
+pub fn named_contexts(servers: &[(&str, &str)]) -> Contexts {
+    let list = |item: fn(&str, &str) -> String| {
+        let items: Vec<_> = servers.iter().map(|(name, url)| item(name, url)).collect();
+        items.join(", ")
+    };
+    let current = servers[0].0;
+    let clusters =
+        list(|name, url| format!(r#"{{ name: {name}, cluster: {{ server: "{url}" }} }}"#));
+    let contexts =
+        list(|name, _| format!("{{ name: {name}, context: {{ cluster: {name}, user: dev }} }}"));
     Contexts::from_yaml(&format!(
         r#"
 apiVersion: v1
 kind: Config
-current-context: kind-dev
-clusters: [{{ name: local, cluster: {{ server: "{server}" }} }}]
-contexts: [{{ name: kind-dev, context: {{ cluster: local, user: dev }} }}]
+current-context: {current}
+clusters: [{clusters}]
+contexts: [{contexts}]
 users: [{{ name: dev, user: {{}} }}]
 "#
     ))

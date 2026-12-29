@@ -5,13 +5,13 @@ use gpui_kit::{
     SharedString, Styled, Subscription, Task, Window,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Icon, IconName, IndexPath, Sizable, StyledExt,
+        ActiveTheme, Icon, IconName, Sizable, StyledExt,
         alert::Alert,
-        button::Button,
+        button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
         searchable_list::SearchableListDelegate,
-        select::{SearchableVec, Select, SelectEvent, SelectState},
+        select::{Select, SelectEvent, SelectState},
         sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem},
         status_bar::StatusBar,
         table::{DataTable, TableEvent, TableState},
@@ -30,8 +30,6 @@ use crate::{
 /// Ages and health depend on the time, not only on what the cluster sends.
 const TICK: Duration = Duration::from_secs(30);
 
-type Names = SearchableVec<SharedString>;
-
 /// One connected cluster: the sidebar and the pods.
 pub struct ClusterView {
     backend: Rc<Backend>,
@@ -41,7 +39,6 @@ pub struct ClusterView {
     state: WatchState,
     /// Missing until the first complete list.
     count: Option<usize>,
-    clusters: Entity<SelectState<Names>>,
     namespaces: Entity<SelectState<NamespaceList>>,
     /// The names in the switcher: all of them, or the ones used so far if
     /// listing them is forbidden.
@@ -54,12 +51,12 @@ pub struct ClusterView {
     _watching: Task<()>,
     _watching_namespaces: Task<()>,
     _ticking: Task<()>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 3],
 }
 
 pub enum ClusterEvent {
-    /// The user picked another context.
-    Switch { context: String },
+    /// The user wants to choose another cluster.
+    Switch,
     /// Connect to the same context again, and show the same namespace.
     Reconnect {
         context: String,
@@ -74,15 +71,9 @@ impl ClusterView {
         backend: Rc<Backend>,
         cluster: Cluster,
         namespace: Option<String>,
-        contexts: Vec<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let current = contexts.iter().position(|name| name == cluster.context());
-        let clusters = cx.new(|cx| {
-            let current = current.map(|row| IndexPath::default().row(row));
-            SelectState::new(SearchableVec::new(contexts), current, window, cx).searchable(true)
-        });
         let known_namespaces: Vec<_> = namespace.iter().cloned().collect();
         let namespaces = cx.new(|cx| {
             let list = NamespaceList::new(&known_namespaces);
@@ -97,13 +88,6 @@ impl ClusterView {
         });
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter pods"));
         let subscriptions = [
-            cx.subscribe(&clusters, |_, _, event: &SelectEvent<Names>, cx| {
-                if let SelectEvent::Confirm(Some(name)) = event {
-                    cx.emit(ClusterEvent::Switch {
-                        context: name.to_string(),
-                    });
-                }
-            }),
             cx.subscribe_in(
                 &namespaces,
                 window,
@@ -138,7 +122,6 @@ impl ClusterView {
             cluster,
             state: WatchState::Loading,
             count: None,
-            clusters,
             filter,
             selected: 0,
             table,
@@ -416,12 +399,7 @@ impl ClusterView {
     }
 
     fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let caption = |text: &'static str| {
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(text)
-        };
+        let context = SharedString::from(self.cluster.context());
         Sidebar::new("sidebar")
             .collapsible(SidebarCollapsible::None)
             .w(px(216.))
@@ -431,22 +409,50 @@ impl ClusterView {
                     .w_full()
                     .gap_3()
                     .child(
-                        div().v_flex().gap_1().child(caption("Cluster")).child(
-                            Select::new(&self.clusters)
-                                .id("cluster")
-                                .accessibility_label("Cluster")
-                                .search_placeholder("Find a cluster")
-                                .small(),
-                        ),
+                        div()
+                            .v_flex()
+                            .items_start()
+                            .gap_1()
+                            .child(
+                                // Names can be long, and two clusters may
+                                // only differ at the end. So show all of it.
+                                div()
+                                    .id("cluster")
+                                    .test_support()
+                                    .aria_label(context.clone())
+                                    .w_full()
+                                    .font_semibold()
+                                    .child(context),
+                            )
+                            .child(
+                                Button::new("switch-cluster")
+                                    .ghost()
+                                    .small()
+                                    .compact()
+                                    .icon(IconName::ArrowLeft)
+                                    .label("Switch cluster")
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| cx.emit(ClusterEvent::Switch)),
+                                    ),
+                            ),
                     )
                     .child(
-                        div().v_flex().gap_1().child(caption("Namespace")).child(
-                            Select::new(&self.namespaces)
-                                .id("namespace")
-                                .accessibility_label("Namespace")
-                                .search_placeholder("Find or type a name")
-                                .small(),
-                        ),
+                        div()
+                            .v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Namespace"),
+                            )
+                            .child(
+                                Select::new(&self.namespaces)
+                                    .id("namespace")
+                                    .accessibility_label("Namespace")
+                                    .search_placeholder("Find or type a name")
+                                    .small(),
+                            ),
                     ),
             )
             .child(
