@@ -1,0 +1,9 @@
+/target
+.DS_Store
+.idea/
+.vscode/
+CLAUDE.local.md
+.claude/settings.local.json
+# Never commit cluster credentials
+kubeconfig*
+*.kubeconfig

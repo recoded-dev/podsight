@@ -1,0 +1,104 @@
+use kube::{
+    Client, Config,
+    config::{KubeConfigOptions, Kubeconfig},
+};
+
+use crate::Result;
+
+/// One entry from the user's kubeconfig.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClusterContext {
+    pub name: String,
+    pub cluster: String,
+    /// Whether this is kubectl's `current-context`.
+    pub is_current: bool,
+}
+
+/// The contexts in the user's kubeconfig. Never writes to the file.
+#[derive(Clone, Debug)]
+pub struct Contexts {
+    kubeconfig: Kubeconfig,
+}
+
+impl Contexts {
+    /// Reads `$KUBECONFIG`, falling back to `~/.kube/config`, like kubectl.
+    pub fn load() -> Result<Self> {
+        Ok(Self::new(Kubeconfig::read()?))
+    }
+
+    /// Parses kubeconfig YAML, for tests and pasted configs.
+    pub fn from_yaml(yaml: &str) -> Result<Self> {
+        Ok(Self::new(Kubeconfig::from_yaml(yaml)?))
+    }
+
+    fn new(kubeconfig: Kubeconfig) -> Self {
+        Self { kubeconfig }
+    }
+
+    pub fn list(&self) -> Vec<ClusterContext> {
+        let current = self.kubeconfig.current_context.as_deref();
+        self.kubeconfig
+            .contexts
+            .iter()
+            .map(|named| ClusterContext {
+                name: named.name.clone(),
+                cluster: named
+                    .context
+                    .as_ref()
+                    .map(|context| context.cluster.clone())
+                    .unwrap_or_default(),
+                is_current: current == Some(named.name.as_str()),
+            })
+            .collect()
+    }
+
+    /// Creates a client for one context without changing the current context.
+    pub(crate) async fn client(&self, context: &str) -> Result<Client> {
+        let options = KubeConfigOptions {
+            context: Some(context.to_owned()),
+            ..Default::default()
+        };
+        let config = Config::from_custom_kubeconfig(self.kubeconfig.clone(), &options).await?;
+        Ok(Client::try_from(config)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KUBECONFIG: &str = r#"
+apiVersion: v1
+kind: Config
+current-context: staging
+clusters:
+  - name: local
+    cluster: { server: "http://127.0.0.1:1" }
+contexts:
+  - name: kind-dev
+    context: { cluster: local, user: dev }
+  - name: staging
+    context: { cluster: local, user: dev }
+users:
+  - name: dev
+    user: {}
+"#;
+
+    #[test]
+    fn lists_contexts_and_marks_the_current_one() {
+        let contexts = Contexts::from_yaml(KUBECONFIG).expect("valid kubeconfig");
+
+        let listed = contexts.list();
+
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].name, "kind-dev");
+        assert!(!listed[0].is_current);
+        assert_eq!(listed[1].name, "staging");
+        assert!(listed[1].is_current);
+    }
+
+    #[test]
+    fn empty_kubeconfig_has_no_contexts() {
+        assert!(Contexts::new(Kubeconfig::default()).list().is_empty());
+    }
+}

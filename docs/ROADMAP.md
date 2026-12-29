@@ -1,0 +1,59 @@
+# Roadmap
+
+Finish milestones in order. Each ends in something usable.
+
+## M0: Skeleton (done)
+
+- [x] Workspace, CI and contribution docs
+- [x] Pick a context and see the server's version
+- [x] Tokio and GPUI bridge, with cancellation
+
+## M1: Live pods
+
+- [ ] Connection timeout and cancel button
+- [ ] Resolve the login shell's `PATH` at startup on macOS
+- [ ] Pod list in a virtualized table: name, namespace, status, restarts, age, node
+- [ ] Live updates through a watcher
+- [ ] Namespace switcher that also works when listing namespaces is forbidden
+- [ ] Context and namespace always visible
+
+**Done when:** a pod created in kind appears without a refresh, restarting the cluster recovers by itself, and a list of 5,000 pods scrolls smoothly.
+
+## M2: Understand a pod
+
+- [ ] Detail panel with containers, conditions and events
+- [ ] Read-only YAML with highlighting
+- [ ] Streaming logs with container choice, search, and previous-container logs
+- [ ] Explanations for `Pending`, `ImagePullBackOff`, `CrashLoopBackOff`, `OOMKilled` and failing probes
+
+**Done when:** for each failure above, a test manifest in `dev/failures/` produces an explanation that names the cause and a next step.
+
+## M3: Everything else, read-only
+
+- [ ] Deployments, StatefulSets, DaemonSets, Jobs, CronJobs
+- [ ] Services, Ingresses, ConfigMaps, Secrets (masked), Nodes
+- [ ] Custom resources through API discovery
+- [ ] Links between related resources
+- [ ] Command palette and keyboard navigation
+
+**Done when:** a custom resource with no PodSight-specific code can be listed and inspected.
+
+## M4: Changes
+
+- [ ] Confirmation dialog that names the context, namespace and resource
+- [ ] Per-context read-only mode, on by default except for `kind-` contexts
+- [ ] Restart, scale, delete
+- [ ] Edit YAML with a diff before applying
+
+**Done when:** no change can reach a cluster without confirmation, and tests prove it.
+
+## M5: 0.1 release
+
+- [ ] Signed and notarized macOS app, Windows installer, Linux package
+- [ ] Application ID `app.podsight.desktop` on every platform
+- [ ] Screenshots and install instructions in the README
+- [ ] Download page at podsight.app
+
+## Later
+
+Exec into a container, port forwarding, metrics, Helm.

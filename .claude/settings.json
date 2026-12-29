@@ -1,0 +1,28 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cargo build *)",
+      "Bash(cargo check *)",
+      "Bash(cargo clippy *)",
+      "Bash(cargo fmt *)",
+      "Bash(cargo test *)",
+      "Bash(cargo tree *)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(git status *)"
+    ],
+    "ask": [
+      "Bash(cargo run *)",
+      "Bash(git push *)",
+      "Bash(gh *)",
+      "Bash(helm *)",
+      "Bash(kind *)",
+      "Bash(kubectl *)"
+    ],
+    "deny": [
+      "Read(~/.kube/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.ssh/**)"
+    ]
+  }
+}

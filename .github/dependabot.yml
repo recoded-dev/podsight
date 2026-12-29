@@ -1,0 +1,19 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # Upgrade the UI toolkit on its own: it breaks most often.
+      gpui:
+        patterns: ["gpui*"]
+      kubernetes:
+        patterns: ["kube*", "k8s-openapi"]
+      minor-and-patch:
+        update-types: [minor, patch]
+        exclude-patterns: ["gpui*", "kube*", "k8s-openapi"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

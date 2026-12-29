@@ -1,0 +1,19 @@
+[package]
+name = "podsight-core"
+description = "Kubernetes access for PodSight, independent of any UI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+k8s-openapi.workspace = true
+kube.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
