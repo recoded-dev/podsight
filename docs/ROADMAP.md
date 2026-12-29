@@ -25,10 +25,13 @@ Finish milestones in order. Each ends in something usable.
 
 ## M2: Understand a pod
 
-- [ ] Detail panel with containers, conditions and events
-- [ ] Read-only YAML with highlighting
-- [ ] Streaming logs with container choice, search, and previous-container logs
+- [x] Detail panel next to the list, with containers and conditions
+- [ ] Events of a pod
 - [ ] Explanations for `Pending`, `ImagePullBackOff`, `CrashLoopBackOff`, `OOMKilled` and failing probes
+- [ ] Open details in a tab of their own
+- [ ] Streaming logs with container choice, and back and forward between logs and overview
+- [ ] Search in logs, and previous-container logs
+- [ ] Read-only YAML with highlighting
 
 **Done when:** for each failure above, a test manifest in `dev/failures/` produces an explanation that names the cause and a next step.
 
@@ -38,7 +41,7 @@ Finish milestones in order. Each ends in something usable.
 - [ ] Services, Ingresses, ConfigMaps, Secrets (masked), Nodes
 - [ ] Namespace overview: how much is in each one and how much needs attention, leading to its pods
 - [ ] Custom resources through API discovery
-- [ ] Links between related resources
+- [ ] Links between related resources, with a breadcrumb of the path taken
 - [ ] Command palette and keyboard navigation
 - [ ] Hide columns, and remember that together with their widths, the order and Group by
 

@@ -16,7 +16,7 @@ use tokio::{
 
 use kube::Client;
 
-use crate::{Contexts, Error, PodWatch, Result, Watch, shell_path::ShellPath, watch};
+use crate::{Contexts, Error, PodDetails, PodWatch, Result, Watch, shell_path::ShellPath, watch};
 
 /// How long each step of a connection may take.
 #[derive(Clone, Copy)]
@@ -125,6 +125,18 @@ impl Backend {
     pub fn watch_pods(&self, cluster: &Cluster, namespace: Option<&str>) -> PodWatch {
         let client = cluster.client.clone();
         watch::pods(&self.runtime, client, namespace, self.list_limit(cluster))
+    }
+
+    /// Follows one pod. The list is empty when the pod doesn't exist.
+    pub fn watch_pod(&self, cluster: &Cluster, namespace: &str, name: &str) -> Watch<PodDetails> {
+        let client = cluster.client.clone();
+        watch::pod(
+            &self.runtime,
+            client,
+            namespace,
+            name,
+            self.list_limit(cluster),
+        )
     }
 
     /// Follows the names of all namespaces. Many users are not allowed to list

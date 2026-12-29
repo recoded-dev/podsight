@@ -12,8 +12,11 @@ use std::{
     time::Duration,
 };
 
-pub const RUNNING: &str = r#"{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}"#;
+pub const RUNNING: &str = r#"{"phase":"Running","conditions":[{"type":"Ready","status":"True"}],"containerStatuses":[{"name":"app","image":"","imageID":"","ready":true,"restartCount":0,"state":{"running":{}}}]}"#;
 pub const CRASHING: &str = r#"{"phase":"Running","containerStatuses":[{"name":"app","image":"","imageID":"","ready":false,"restartCount":14,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}"#;
+
+/// The one container of every pod.
+pub const APP: &str = r#""containers":[{"name":"app","image":"shop/app:2"}]"#;
 
 /// Not assigned to a node, and waiting for one since long ago.
 pub const PENDING: &str = r#"{"phase":"Pending"}"#;
@@ -54,6 +57,8 @@ struct Change {
     kind: Kind,
     version: u64,
     namespace: String,
+    /// What a field selector can ask for.
+    selected_by: String,
     event: String,
 }
 
@@ -83,7 +88,7 @@ impl FakeCluster {
         self.shared.change(|state| {
             let key = (namespace.to_owned(), name.to_owned());
             if let Some(pod) = state.pods.remove(&key) {
-                state.record(Kind::Pod, "DELETED", namespace, &pod);
+                state.record(Kind::Pod, "DELETED", namespace, name, &pod);
             }
         });
     }
@@ -135,7 +140,7 @@ impl State {
             let object = format!(
                 r#"{{"apiVersion":"v1","kind":"Namespace","metadata":{{"name":"{namespace}","resourceVersion":"{version}"}}}}"#
             );
-            self.record(Kind::Namespace, "ADDED", namespace, &object);
+            self.record(Kind::Namespace, "ADDED", namespace, namespace, &object);
             self.namespaces.insert(namespace.to_owned(), object);
         }
         let version = self.version + 1;
@@ -145,20 +150,28 @@ impl State {
             r#""nodeName":"worker","#
         };
         let pod = format!(
-            r#"{{"apiVersion":"v1","kind":"Pod","metadata":{{"name":"{name}","namespace":"{namespace}","resourceVersion":"{version}","creationTimestamp":"2026-01-01T00:00:00Z"}},"spec":{{{node}"containers":[]}},"status":{status}}}"#
+            r#"{{"apiVersion":"v1","kind":"Pod","metadata":{{"name":"{name}","namespace":"{namespace}","uid":"uid-of-{name}","resourceVersion":"{version}","creationTimestamp":"2026-01-01T00:00:00Z"}},"spec":{{{node}{APP}}},"status":{status}}}"#
         );
         let key = (namespace.to_owned(), name.to_owned());
         let is_new = self.pods.insert(key, pod.clone()).is_none();
         let event = if is_new { "ADDED" } else { "MODIFIED" };
-        self.record(Kind::Pod, event, namespace, &pod);
+        self.record(Kind::Pod, event, namespace, name, &pod);
     }
 
-    fn record(&mut self, kind: Kind, event: &str, namespace: &str, object: &str) {
+    fn record(
+        &mut self,
+        kind: Kind,
+        event: &str,
+        namespace: &str,
+        selected_by: &str,
+        object: &str,
+    ) {
         self.version += 1;
         self.changes.push(Change {
             kind,
             version: self.version,
             namespace: namespace.to_owned(),
+            selected_by: selected_by.to_owned(),
             event: format!(r#"{{"type":"{event}","object":{object}}}"#),
         });
     }
@@ -213,12 +226,22 @@ impl Shared {
                 return respond(&mut stream, "404 Not Found", "{}");
             }
         };
-        let is_included = |name: &str| namespace.is_none_or(|namespace| namespace == name);
+        // Looks like `metadata.name=web`, with the second `=` encoded.
+        let selector = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("fieldSelector="))
+            .and_then(|selector| selector.split_once("%3D"))
+            .map(|(_, value)| value);
+        let is_included = |in_namespace: &str, selected_by: &str| {
+            namespace.is_none_or(|namespace| namespace == in_namespace)
+                && selector.is_none_or(|selector| selector == selected_by)
+        };
         if !query.contains("watch=true") {
             let (name, items): (_, Vec<_>) = match kind {
                 Kind::Namespace => ("Namespace", state.namespaces.values().cloned().collect()),
                 Kind::Pod => {
-                    let pods = state.pods.iter().filter(|((name, _), _)| is_included(name));
+                    let pods = state.pods.iter();
+                    let pods = pods.filter(|((namespace, name), _)| is_included(namespace, name));
                     ("Pod", pods.map(|(_, pod)| pod.clone()).collect())
                 }
             };
@@ -245,7 +268,7 @@ impl Shared {
                 .changes
                 .iter()
                 .filter(|change| change.kind == kind && change.version > seen)
-                .filter(|change| is_included(&change.namespace))
+                .filter(|change| is_included(&change.namespace, &change.selected_by))
                 .map(|change| change.event.clone())
                 .collect();
             seen = state.version;

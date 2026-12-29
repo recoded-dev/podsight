@@ -4,6 +4,7 @@
 
 mod backend;
 mod contexts;
+mod details;
 mod error;
 mod pods;
 mod shell_path;
@@ -12,6 +13,7 @@ mod watch;
 pub use backend::{Backend, BackendTask, Cluster};
 pub use contexts::is_namespace_name;
 pub use contexts::{ClusterContext, Contexts};
+pub use details::{Container, ContainerRole, ContainerState, Exit, PodCondition, PodDetails};
 pub use error::{Error, Result};
 pub use pods::{Health, PodRow};
 pub use watch::{PodList, PodWatch, Watch, WatchState, WatchedList};

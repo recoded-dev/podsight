@@ -263,12 +263,12 @@ fn is_true(status: &PodStatus, condition: &str) -> bool {
         .any(|c| c.type_ == condition && c.status == "True")
 }
 
-fn waiting_reason(state: &ContainerState) -> Option<&str> {
+pub(crate) fn waiting_reason(state: &ContainerState) -> Option<&str> {
     let reason = state.waiting.as_ref()?.reason.as_deref()?;
     (!reason.is_empty()).then_some(reason)
 }
 
-fn exit_reason(terminated: &ContainerStateTerminated) -> String {
+pub(crate) fn exit_reason(terminated: &ContainerStateTerminated) -> String {
     match (terminated.reason.as_deref(), terminated.signal) {
         (Some(reason), _) if !reason.is_empty() => reason.to_owned(),
         (_, Some(signal)) if signal != 0 => format!("Signal:{signal}"),
@@ -276,7 +276,7 @@ fn exit_reason(terminated: &ContainerStateTerminated) -> String {
     }
 }
 
-fn system_time(time: &Time) -> SystemTime {
+pub(crate) fn system_time(time: &Time) -> SystemTime {
     time.0.into()
 }
 

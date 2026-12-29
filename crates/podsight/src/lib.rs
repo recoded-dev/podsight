@@ -5,6 +5,8 @@ mod cluster_view;
 mod menu;
 mod namespace_list;
 mod pod_table;
+mod pod_view;
+mod status;
 mod workspace;
 mod workspaces;
 

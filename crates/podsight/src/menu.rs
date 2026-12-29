@@ -1,6 +1,9 @@
 use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, actions};
 
-use crate::workspaces::{self, CloseWorkspace, NewWorkspace};
+use crate::{
+    cluster_view,
+    workspaces::{self, CloseWorkspace, NewWorkspace},
+};
 
 actions!(podsight, [Quit, Hide, HideOthers, ShowAll]);
 
@@ -17,6 +20,7 @@ pub fn init(cx: &mut App) {
         bind(cx, "cmd-h", Hide);
         bind(cx, "alt-cmd-h", HideOthers);
     }
+    cluster_view::bind_keys(cx);
     workspaces::bind_keys(cx);
 
     // The menu shows the shortcuts that are known at this moment.

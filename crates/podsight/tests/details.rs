@@ -1,0 +1,85 @@
+//! Opens the details of a pod in a headless window against a fake cluster.
+
+mod support;
+
+use gpui_kit::{AnyWindowHandle, TestAppContext, test::TestWindowExt};
+use support::{
+    click, contexts,
+    fake_cluster::{CRASHING, FakeCluster, RUNNING},
+    label, open, press, wait_for_label, with_window,
+};
+
+/// Rows: a heading, then `api` and `web`.
+async fn open_cluster(cx: &mut TestAppContext) -> (FakeCluster, AnyWindowHandle) {
+    let server = FakeCluster::start();
+    server.put_pod("shop", "api", RUNNING);
+    server.put_pod("shop", "web", RUNNING);
+    let window = open(cx, contexts(&server.url)).await;
+    click(cx, window, "context-kind-dev");
+    wait_for_label(cx, window, "pod-count", "2");
+    (server, window)
+}
+
+#[gpui_kit::test]
+async fn a_click_opens_the_details_and_they_stay_current(cx: &mut TestAppContext) {
+    let (server, window) = open_cluster(cx).await;
+    click(cx, window, ("row", 2_usize));
+    wait_for_label(cx, window, "details-status", "Running");
+    assert_eq!(label(cx, window, "details-of"), "web");
+    assert_eq!(label(cx, window, "container-app"), "app, Running");
+    // The list makes room for them.
+    assert_eq!(label(cx, window, ("row", 2_usize)), "web, Running");
+
+    server.put_pod("shop", "web", CRASHING);
+    wait_for_label(cx, window, "details-status", "CrashLoopBackOff");
+    assert!(
+        label(cx, window, "container-app")
+            .starts_with("app, Waiting before it starts again, Restarted 14 times.")
+    );
+
+    server.delete_pod("shop", "web");
+    wait_for_label(cx, window, "details-problem", "This pod was deleted.");
+    assert_eq!(
+        label(cx, window, "details-status"),
+        "CrashLoopBackOff",
+        "the last details stay"
+    );
+
+    click(cx, window, "close-details");
+    cx.run_until_parked();
+    assert_eq!(label(cx, window, "details-of"), "");
+    assert!(label(cx, window, ("row", 1_usize)).starts_with("api, shop, Running, 0, "));
+}
+
+#[gpui_kit::test]
+async fn the_keyboard_opens_moves_and_closes(cx: &mut TestAppContext) {
+    let (_server, window) = open_cluster(cx).await;
+    press(cx, window, &["down"]);
+    assert_eq!(label(cx, window, "details-of"), "", "only looking around");
+
+    press(cx, window, &["enter"]);
+    assert_eq!(label(cx, window, "details-of"), "api");
+    press(cx, window, &["down"]);
+    assert_eq!(label(cx, window, "details-of"), "web");
+
+    press(cx, window, &["escape"]);
+    assert_eq!(label(cx, window, "details-of"), "");
+    let is_selected = with_window(cx, window, |window, _| {
+        window.find(("row", 2_usize)).selected()
+    });
+    assert_eq!(is_selected, Some(true), "the pod stays selected");
+    press(cx, window, &["up", "enter"]);
+    assert_eq!(label(cx, window, "details-of"), "api");
+}
+
+#[gpui_kit::test]
+async fn escape_also_works_after_a_click_in_the_details(cx: &mut TestAppContext) {
+    let (_server, window) = open_cluster(cx).await;
+    click(cx, window, ("row", 1_usize));
+    wait_for_label(cx, window, "details-status", "Running");
+    click(cx, window, "container-app");
+    press(cx, window, &["escape"]);
+    assert_eq!(label(cx, window, "details-of"), "");
+    press(cx, window, &["down", "enter"]);
+    assert_eq!(label(cx, window, "details-of"), "web");
+}

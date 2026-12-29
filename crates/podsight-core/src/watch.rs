@@ -16,7 +16,7 @@ use tokio::{
     time::{Instant, sleep, timeout_at},
 };
 
-use crate::{Error, PodRow};
+use crate::{Error, PodDetails, PodRow};
 
 /// How long a watch request stays open before kube-rs starts the next one.
 /// A connection that dies silently, for example when the computer sleeps, is
@@ -160,7 +160,26 @@ pub(crate) fn pods(
             "list pods in all namespaces. Choose one namespace instead".to_owned(),
         ),
     };
-    start(runtime, api, action, limit, |pod: &Pod| PodRow::new(pod))
+    start(runtime, api, action, None, limit, |pod: &Pod| {
+        PodRow::new(pod)
+    })
+}
+
+/// Follows one pod. Asking for a list with one name in it instead of for the
+/// pod itself also says when it is deleted, and when it comes back.
+pub(crate) fn pod(
+    runtime: &Runtime,
+    client: Client,
+    namespace: &str,
+    name: &str,
+    limit: Duration,
+) -> Watch<PodDetails> {
+    let api = Api::namespaced(client, namespace);
+    let action = format!("see the pods in namespace {namespace}");
+    let selector = Some(format!("metadata.name={name}"));
+    start(runtime, api, action, selector, limit, |pod: &Pod| {
+        PodDetails::new(pod)
+    })
 }
 
 pub(crate) fn namespaces(runtime: &Runtime, client: Client, limit: Duration) -> Watch<String> {
@@ -169,16 +188,19 @@ pub(crate) fn namespaces(runtime: &Runtime, client: Client, limit: Duration) -> 
         runtime,
         Api::all(client),
         action,
+        None,
         limit,
         |namespace: &Namespace| namespace.name_any(),
     )
 }
 
+/// `selector` limits the list to resources with a certain value in a field.
 /// `convert` picks what the UI needs. The rest of each resource is dropped.
 fn start<K, T>(
     runtime: &Runtime,
     api: Api<K>,
     action: String,
+    selector: Option<String>,
     limit: Duration,
     convert: fn(&K) -> T,
 ) -> Watch<T>
@@ -193,6 +215,7 @@ where
     let follower = Follower {
         api,
         action,
+        selector,
         limit,
         convert,
         items: BTreeMap::new(),
@@ -213,6 +236,7 @@ struct Follower<K, T> {
     api: Api<K>,
     /// What needs permission, for messages.
     action: String,
+    selector: Option<String>,
     limit: Duration,
     convert: fn(&K) -> T,
     items: Items<T>,
@@ -274,7 +298,8 @@ where
     /// it has. Starting over instead gives a complete list, which proves that
     /// what is on screen is right again.
     async fn follow(&mut self) -> Error {
-        let config = watcher::Config::default().timeout(WATCH_SECONDS);
+        let mut config = watcher::Config::default().timeout(WATCH_SECONDS);
+        config.field_selector.clone_from(&self.selector);
         let mut events = pin!(watcher(self.api.clone(), config));
         let mut listing = Some(Items::new());
         let mut changed = false;

@@ -342,15 +342,8 @@ async fn a_double_click_on_a_divider_fits_the_column(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn a_click_on_a_header_sorts_within_the_groups(cx: &mut TestAppContext) {
-    let restarted = |count| {
-        RUNNING.replacen(
-        '{',
-        &format!(
-            r#"{{"containerStatuses":[{{"name":"app","image":"","imageID":"","ready":true,"restartCount":{count},"state":{{"running":{{"startedAt":"2026-01-01T00:00:00Z"}}}}}}],"#
-        ),
-        1,
-    )
-    };
+    let restarted =
+        |count: u32| RUNNING.replace(r#""restartCount":0"#, &format!(r#""restartCount":{count}"#));
     let server = FakeCluster::start();
     server.put_pod("shop", "a", &restarted(9));
     server.put_pod("shop", "b", &restarted(10));

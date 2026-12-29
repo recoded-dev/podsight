@@ -1,0 +1,343 @@
+use std::time::SystemTime;
+
+use k8s_openapi::api::core::v1::{
+    self as api, ContainerStateTerminated, ContainerStatus, Pod, PodStatus,
+};
+
+use crate::{
+    Health, PodRow,
+    pods::{exit_reason, system_time, waiting_reason},
+};
+
+/// What the detail panel shows about one pod.
+///
+/// Like [`PodRow`], it leaves out everything that isn't shown, because a pod
+/// can contain passwords in its environment variables.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PodDetails {
+    pub row: PodRow,
+    /// Differs from that of an earlier pod with the same name.
+    pub uid: String,
+    pub ip: Option<String>,
+    /// What created the pod, such as `ReplicaSet web-7d9f`.
+    pub owner: Option<String>,
+    /// In the order in which they start.
+    pub containers: Vec<Container>,
+    pub conditions: Vec<PodCondition>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Container {
+    pub name: String,
+    pub image: String,
+    pub role: ContainerRole,
+    pub state: ContainerState,
+    pub is_ready: bool,
+    pub restarts: u32,
+    /// How it stopped the last time, if it was started again since.
+    pub last_exit: Option<Exit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContainerRole {
+    /// Does the pod's work.
+    Main,
+    /// Has to finish before the main containers start.
+    Setup,
+    /// Starts before the main containers and keeps running next to them.
+    Sidecar,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContainerState {
+    /// Kubernetes hasn't said anything about it yet.
+    NotStarted,
+    Waiting {
+        reason: Option<String>,
+        message: Option<String>,
+    },
+    Running,
+    Stopped(Exit),
+}
+
+/// How a container stopped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Exit {
+    /// Such as `Error`, `OOMKilled` or `Completed`.
+    pub reason: String,
+    pub code: i32,
+    pub message: Option<String>,
+    pub at: Option<SystemTime>,
+}
+
+/// One of the steps on a pod's way to being ready.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PodCondition {
+    /// In plain words.
+    pub name: String,
+    pub is_met: bool,
+    /// Why not, if Kubernetes says so.
+    pub message: Option<String>,
+}
+
+impl PodDetails {
+    pub(crate) fn new(pod: &Pod) -> Self {
+        let status = pod.status.clone().unwrap_or_default();
+        let owners = pod.metadata.owner_references.iter().flatten();
+        let owner = owners.clone().find(|owner| owner.controller == Some(true));
+        Self {
+            row: PodRow::new(pod),
+            uid: pod.metadata.uid.clone().unwrap_or_default(),
+            ip: status.pod_ip.clone().filter(|ip| !ip.is_empty()),
+            owner: owner.map(|owner| format!("{} {}", owner.kind, owner.name)),
+            containers: containers(pod, &status),
+            conditions: conditions(&status),
+        }
+    }
+}
+
+fn containers(pod: &Pod, status: &PodStatus) -> Vec<Container> {
+    let Some(spec) = &pod.spec else {
+        return Vec::new();
+    };
+    let find = |list: &Option<Vec<ContainerStatus>>, name: &str| {
+        let status = list.iter().flatten().find(|status| status.name == name);
+        status.cloned()
+    };
+    let init = spec.init_containers.iter().flatten().map(|container| {
+        let role = if container.restart_policy.as_deref() == Some("Always") {
+            ContainerRole::Sidecar
+        } else {
+            ContainerRole::Setup
+        };
+        let status = find(&status.init_container_statuses, &container.name);
+        Container::new(container, role, status)
+    });
+    let main = spec.containers.iter().map(|container| {
+        let status = find(&status.container_statuses, &container.name);
+        Container::new(container, ContainerRole::Main, status)
+    });
+    init.chain(main).collect()
+}
+
+impl Container {
+    fn new(spec: &api::Container, role: ContainerRole, status: Option<ContainerStatus>) -> Self {
+        let status = status.unwrap_or_default();
+        let state = status.state.unwrap_or_default();
+        let last = status.last_state.and_then(|state| state.terminated);
+        Self {
+            name: spec.name.clone(),
+            image: spec.image.clone().unwrap_or_default(),
+            role,
+            state: if let Some(exit) = &state.terminated {
+                ContainerState::Stopped(Exit::new(exit))
+            } else if state.running.is_some() {
+                ContainerState::Running
+            } else if let Some(waiting) = &state.waiting {
+                ContainerState::Waiting {
+                    reason: waiting_reason(&state).map(str::to_owned),
+                    message: waiting.message.clone(),
+                }
+            } else {
+                ContainerState::NotStarted
+            },
+            is_ready: status.ready,
+            restarts: u32::try_from(status.restart_count).unwrap_or_default(),
+            last_exit: last.as_ref().map(Exit::new),
+        }
+    }
+
+    /// What the container is doing, in plain words.
+    pub fn status(&self) -> (Health, String) {
+        match &self.state {
+            ContainerState::NotStarted => (Health::Changing, "Not started yet".to_owned()),
+            ContainerState::Running if self.is_ready || self.role == ContainerRole::Setup => {
+                (Health::Healthy, "Running".to_owned())
+            }
+            ContainerState::Running => (Health::Changing, "Running, not ready".to_owned()),
+            ContainerState::Stopped(exit) if exit.code == 0 => {
+                (Health::Healthy, "Finished".to_owned())
+            }
+            ContainerState::Stopped(exit) => (Health::NeedsAttention, exit.summary()),
+            ContainerState::Waiting { reason, .. } => match reason.as_deref() {
+                None | Some("ContainerCreating" | "PodInitializing") => {
+                    (Health::Changing, "Waiting to start".to_owned())
+                }
+                Some("CrashLoopBackOff") => (
+                    Health::NeedsAttention,
+                    "Waiting before it starts again".to_owned(),
+                ),
+                Some("ErrImagePull" | "ImagePullBackOff" | "InvalidImageName") => (
+                    Health::NeedsAttention,
+                    "Its image cannot be downloaded".to_owned(),
+                ),
+                Some(reason) => (Health::NeedsAttention, format!("Cannot start: {reason}")),
+            },
+        }
+    }
+}
+
+impl Exit {
+    fn new(exit: &ContainerStateTerminated) -> Self {
+        Self {
+            reason: exit_reason(exit),
+            code: exit.exit_code,
+            message: exit.message.clone().filter(|message| !message.is_empty()),
+            at: exit.finished_at.as_ref().map(system_time),
+        }
+    }
+
+    /// Such as `Stopped with exit code 1`.
+    pub fn summary(&self) -> String {
+        match self.reason.as_str() {
+            _ if self.code == 0 => "Finished without an error".to_owned(),
+            "OOMKilled" => "Stopped: out of memory".to_owned(),
+            _ => format!("Stopped with exit code {}", self.code),
+        }
+    }
+}
+
+/// In the order in which a pod normally gets there. Kubernetes doesn't keep
+/// them in any order, and other programs can add their own.
+const STEPS: [(&str, &str); 5] = [
+    ("PodScheduled", "Has a node to run on"),
+    (
+        "PodReadyToStartContainers",
+        "Network and storage are set up",
+    ),
+    ("Initialized", "Setup containers have finished"),
+    ("ContainersReady", "All containers are ready"),
+    ("Ready", "Can receive traffic"),
+];
+
+fn conditions(status: &PodStatus) -> Vec<PodCondition> {
+    let place = |kind: &str| STEPS.iter().position(|(step, _)| *step == kind);
+    let mut conditions: Vec<_> = status.conditions.iter().flatten().collect();
+    conditions.sort_by_key(|condition| place(&condition.type_).unwrap_or(STEPS.len()));
+    let conditions = conditions.into_iter().map(|condition| {
+        let is_met = condition.status == "True";
+        PodCondition {
+            name: match place(&condition.type_) {
+                Some(place) => STEPS[place].1.to_owned(),
+                None => condition.type_.clone(),
+            },
+            is_met,
+            message: condition
+                .message
+                .clone()
+                .filter(|message| !message.is_empty()),
+        }
+    });
+    conditions.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use k8s_openapi::serde_json::{self, Value, json};
+
+    use super::*;
+
+    fn details(pod: Value) -> PodDetails {
+        PodDetails::new(&serde_json::from_value::<Pod>(pod).expect("a valid pod"))
+    }
+
+    #[test]
+    fn containers_are_listed_in_the_order_they_start() {
+        let details = details(json!({
+            "metadata": {
+                "name": "web",
+                "ownerReferences": [
+                    { "apiVersion": "v1", "kind": "ReplicaSet", "name": "web-7d", "uid": "1", "controller": true }
+                ],
+            },
+            "spec": {
+                "initContainers": [
+                    { "name": "migrate", "image": "shop/migrate:2" },
+                    { "name": "proxy", "image": "envoy:1", "restartPolicy": "Always" },
+                ],
+                "containers": [{ "name": "app", "image": "shop/app:2" }],
+            },
+            "status": {
+                "initContainerStatuses": [
+                    { "name": "migrate", "image": "", "imageID": "", "ready": true, "restartCount": 0, "state": { "terminated": { "exitCode": 0 } } },
+                    { "name": "proxy", "image": "", "imageID": "", "ready": false, "restartCount": 0, "state": { "running": {} } },
+                ],
+                "containerStatuses": [
+                    { "name": "app", "image": "", "imageID": "", "ready": false, "restartCount": 3,
+                      "state": { "waiting": { "reason": "CrashLoopBackOff" } },
+                      "lastState": { "terminated": { "exitCode": 137, "reason": "OOMKilled" } } },
+                ],
+            },
+        }));
+
+        assert_eq!(details.owner.as_deref(), Some("ReplicaSet web-7d"));
+        let shown: Vec<_> = details
+            .containers
+            .iter()
+            .map(|container| {
+                (
+                    container.name.as_str(),
+                    container.role,
+                    container.status().1,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("migrate", ContainerRole::Setup, "Finished".to_owned()),
+                (
+                    "proxy",
+                    ContainerRole::Sidecar,
+                    "Running, not ready".to_owned()
+                ),
+                (
+                    "app",
+                    ContainerRole::Main,
+                    "Waiting before it starts again".to_owned()
+                ),
+            ]
+        );
+        let last = details.containers[2]
+            .last_exit
+            .as_ref()
+            .expect("it crashed");
+        assert_eq!(last.summary(), "Stopped: out of memory");
+    }
+
+    #[test]
+    fn conditions_follow_the_way_to_ready() {
+        let details = details(json!({
+            "metadata": { "name": "web" },
+            "status": { "conditions": [
+                { "type": "example.com/warm", "status": "False" },
+                { "type": "Ready", "status": "False", "message": "containers with unready status: [app]" },
+                { "type": "PodScheduled", "status": "True" },
+            ] },
+        }));
+        let shown: Vec<_> = details
+            .conditions
+            .iter()
+            .map(|condition| (condition.name.as_str(), condition.is_met))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Has a node to run on", true),
+                ("Can receive traffic", false),
+                ("example.com/warm", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn environment_variables_are_left_out() {
+        let details = details(json!({
+            "metadata": { "name": "web" },
+            "spec": { "containers": [
+                { "name": "app", "env": [{ "name": "PASSWORD", "value": "fake-secret" }] }
+            ] },
+        }));
+        assert!(!format!("{details:?}").contains("fake-secret"));
+    }
+}

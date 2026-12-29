@@ -1,16 +1,18 @@
 use std::{cmp::Ordering, collections::BTreeMap, sync::Arc, time::SystemTime};
 
 use gpui_kit::{
-    AnyElement, App, Context, Div, EventEmitter, InteractiveElement, IntoElement, ParentElement,
+    App, ClickEvent, Context, Div, EventEmitter, InteractiveElement, IntoElement, ParentElement,
     Pixels, Rems, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
     base::SelectionKey,
     component::{
-        ActiveTheme, Icon, IconName, StyledExt,
+        ActiveTheme, StyledExt,
         table::{Column, ColumnSort, TableDelegate, TableState},
     },
     div, px, rems,
 };
-use podsight_core::{Health, PodRow};
+use podsight_core::PodRow;
+
+use crate::status::{STATUS_GAP, STATUS_ICON, status_label};
 
 const NAME: usize = 0;
 const NAMESPACE: usize = 1;
@@ -19,10 +21,10 @@ const RESTARTS: usize = 3;
 const AGE: usize = 4;
 const NODE: usize = 5;
 
+const COMPACT: [usize; 2] = [NAME, STATUS];
+
 /// The table's own icon that shows the order, with the space around it.
 const SORT_ICON: Rems = Rems(1.);
-const STATUS_ICON: Rems = Rems(0.875);
-const STATUS_GAP: Rems = Rems(0.5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grouping {
@@ -154,6 +156,11 @@ pub struct Sorted;
 
 impl EventEmitter<Sorted> for TableState<PodTable> {}
 
+/// The user clicked a pod.
+pub struct Clicked(pub Arc<PodRow>);
+
+impl EventEmitter<Clicked> for TableState<PodTable> {}
+
 /// The rows and columns of the pod table.
 pub struct PodTable {
     pods: Vec<Arc<PodRow>>,
@@ -170,6 +177,8 @@ pub struct PodTable {
     /// that the others leave. Every update asks for the columns again, which
     /// would otherwise undo what the user did.
     pub widths: Option<Vec<Pixels>>,
+    /// Only shows the name and the status, next to the details of a pod.
+    pub is_compact: bool,
 }
 
 impl PodTable {
@@ -184,6 +193,7 @@ impl PodTable {
             is_loading: true,
             empty_message: SharedString::default(),
             widths: None,
+            is_compact: false,
         }
     }
 
@@ -230,7 +240,16 @@ impl PodTable {
         matches!(self.rows.get(row), Some(Row::Heading { .. }))
     }
 
-    fn pod(&self, row: usize) -> Option<&Arc<PodRow>> {
+    /// Which column is shown at this place.
+    fn column_at(&self, place: usize) -> usize {
+        if self.is_compact {
+            COMPACT[place]
+        } else {
+            place
+        }
+    }
+
+    pub fn pod(&self, row: usize) -> Option<&Arc<PodRow>> {
         match self.rows.get(row)? {
             Row::Pod(pod) => Some(pod),
             Row::Heading { .. } => None,
@@ -258,16 +277,20 @@ impl PodTable {
 
 impl TableDelegate for PodTable {
     fn columns_count(&self, _: &App) -> usize {
-        6
+        if self.is_compact { COMPACT.len() } else { 6 }
     }
 
     fn rows_count(&self, _: &App) -> usize {
         self.rows.len()
     }
 
-    fn column(&self, index: usize, _: &App) -> Column {
+    fn column(&self, place: usize, _: &App) -> Column {
+        let index = self.column_at(place);
+        let is_filling = index == NAME && (self.is_compact || self.widths.is_none());
+        // While the name fills the space, it needs a width to stop at.
+        let name = if self.is_compact { px(120.) } else { px(180.) };
         let column = match index {
-            NAME => Column::new("name", "Name").width(px(180.)),
+            NAME => Column::new("name", "Name").width(name),
             NAMESPACE => Column::new("namespace", "Namespace").width(px(140.)),
             STATUS => Column::new("status", "Status").width(px(170.)),
             RESTARTS => Column::new("restarts", "Restarts")
@@ -276,18 +299,16 @@ impl TableDelegate for PodTable {
             AGE => Column::new("age", "Age").width(px(70.)).text_right(),
             _ => Column::new("node", "Node").width(px(160.)),
         };
-        // While the name fills the space, it needs a width to stop at.
-        let least = if index == NAME && self.widths.is_none() {
-            px(180.)
-        } else {
-            px(50.)
-        };
-        let resized = self.widths.as_ref().and_then(|widths| widths.get(index));
+        let least = if is_filling { name } else { px(50.) };
+        let widths = self.widths.as_ref().filter(|_| !self.is_compact);
+        let resized = widths.and_then(|widths| widths.get(index));
         match resized {
             Some(width) => column.width(*width),
             None => column,
         }
         .min_width(least)
+        // The panel next to it already has a divider to drag.
+        .resizable(!self.is_compact)
         .sort(match self.sort {
             Some((sorted, direction)) if sorted == index => direction,
             _ => ColumnSort::Default,
@@ -295,7 +316,7 @@ impl TableDelegate for PodTable {
     }
 
     fn fill_column(&self, index: usize, _: &App) -> bool {
-        index == NAME && self.widths.is_none()
+        index == NAME && (self.is_compact || self.widths.is_none())
     }
 
     /// Called for a click on the icon. The table suggests a direction, but
@@ -307,7 +328,7 @@ impl TableDelegate for PodTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) {
-        self.sort_by(index, cx);
+        self.sort_by(self.column_at(index), cx);
     }
 
     fn fit_column(
@@ -317,6 +338,7 @@ impl TableDelegate for PodTable {
         cx: &mut Context<TableState<Self>>,
     ) -> Option<Pixels> {
         let title = self.column(index, cx).name;
+        let index = self.column_at(index);
         let mut texts: Vec<_> = self
             .rows
             .iter()
@@ -349,6 +371,8 @@ impl TableDelegate for PodTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
+        let title = self.column(index, cx).name;
+        let index = self.column_at(index);
         // The dark theme's own colour for table heads is too hard to read.
         div()
             .id(("sort", index))
@@ -359,7 +383,7 @@ impl TableDelegate for PodTable {
             .on_click(cx.listener(move |table, _, _, cx| {
                 table.delegate_mut().sort_by(index, cx);
             }))
-            .child(self.column(index, cx).name)
+            .child(title)
     }
 
     fn render_tr(
@@ -369,8 +393,15 @@ impl TableDelegate for PodTable {
         cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
         let element = div().id(("row", row));
-        let Some(Row::Heading { title, count }) = self.rows.get(row) else {
-            return element;
+        let (title, count) = match self.rows.get(row) {
+            Some(Row::Heading { title, count }) => (title, count),
+            Some(Row::Pod(pod)) => {
+                let pod = pod.clone();
+                return element.on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.emit(Clicked(pod.clone()));
+                }));
+            }
+            None => return element,
         };
         // Drawn over the row's cells, which stay empty.
         element.bg(cx.theme().muted).child(
@@ -405,9 +436,10 @@ impl TableDelegate for PodTable {
         let Some(pod) = self.pod(row) else {
             return div().into_any_element();
         };
+        let column = self.column_at(column);
         let text = self.text(pod, column);
         match column {
-            STATUS => status_cell(pod.health(self.now), text, cx),
+            STATUS => status_label(pod.health(self.now), text, cx).into_any_element(),
             NAME => div().truncate().child(text).into_any_element(),
             _ => div()
                 .truncate()
@@ -418,7 +450,7 @@ impl TableDelegate for PodTable {
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
-        Some(self.text(self.pod(row)?, column))
+        Some(self.text(self.pod(row)?, self.column_at(column)))
     }
 
     fn row_label(&self, row: usize, cx: &App) -> Option<SharedString> {
@@ -473,26 +505,4 @@ fn text_width(text: SharedString, window: &Window, cx: &App) -> Pixels {
         .text_system()
         .shape_line(text, size, &[run], None)
         .width
-}
-
-/// The icons differ in shape too, because not everyone can tell the colours
-/// apart.
-fn status_cell(health: Health, status: SharedString, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let (icon, color) = match health {
-        Health::NeedsAttention => (IconName::TriangleAlert, theme.red),
-        Health::Changing => (IconName::LoaderCircle, theme.muted_foreground),
-        Health::Healthy => (IconName::CircleCheck, theme.green),
-    };
-    div()
-        .h_flex()
-        .gap(STATUS_GAP)
-        .child(
-            Icon::new(icon)
-                .size(STATUS_ICON)
-                .flex_shrink_0()
-                .text_color(color),
-        )
-        .child(div().min_w_0().truncate().child(status))
-        .into_any_element()
 }

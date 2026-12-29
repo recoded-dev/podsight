@@ -8,7 +8,7 @@ use std::{
 };
 
 use fake_cluster::{CRASHING, FakeCluster, RUNNING};
-use podsight_core::{Backend, Cluster, Contexts, PodList, PodWatch, WatchState};
+use podsight_core::{Backend, Cluster, Contexts, PodList, Watch, WatchState, WatchedList};
 
 fn connect(server: FakeCluster) -> (FakeCluster, Backend, Cluster) {
     let contexts = Contexts::from_yaml(&format!(
@@ -51,7 +51,10 @@ fn wait<T>(future: impl Future<Output = T>) -> T {
     }
 }
 
-fn wait_until(watch: &mut PodWatch, is_done: impl Fn(&PodList) -> bool) -> PodList {
+fn wait_until<T>(
+    watch: &mut Watch<T>,
+    is_done: impl Fn(&WatchedList<T>) -> bool,
+) -> WatchedList<T> {
     loop {
         let list = wait(watch.next()).expect("the watch is running");
         if is_done(&list) {
@@ -220,4 +223,25 @@ fn follows_the_names_of_namespaces() {
         list.items,
         ["blog", "shop"].map(|name| Arc::new(name.to_owned()))
     );
+}
+
+#[test]
+fn follows_one_pod() {
+    let (server, backend, cluster) = connect(FakeCluster::start());
+    server.put_pod("shop", "api", RUNNING);
+    server.put_pod("shop", "web", RUNNING);
+
+    let mut watch = backend.watch_pod(&cluster, "shop", "web");
+    let list = wait_until(&mut watch, |list| list.state == WatchState::Live);
+    assert_eq!(list.items.len(), 1);
+    assert_eq!(list.items[0].row.name, "web");
+    assert_eq!(list.items[0].containers[0].image, "shop/app:2");
+
+    server.put_pod("shop", "api", CRASHING);
+    server.put_pod("shop", "web", CRASHING);
+    let list = wait_until(&mut watch, |list| list.items[0].containers[0].restarts > 0);
+    assert_eq!(list.items[0].row.status, "CrashLoopBackOff");
+
+    server.delete_pod("shop", "web");
+    wait_until(&mut watch, |list| list.items.is_empty());
 }

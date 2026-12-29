@@ -2,7 +2,8 @@ use std::{collections::BTreeMap, rc::Rc, time::Duration};
 
 use gpui_kit::{
     Anchor, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    MouseDownEvent, ParentElement, Render, Role, SharedString, Styled, Subscription, Task, Window,
+    KeyBinding, MouseDownEvent, ParentElement, Pixels, Render, Role, SharedString, Styled,
+    Subscription, Task, Window, actions,
     base::TestSupportExt,
     canvas,
     component::{
@@ -13,6 +14,7 @@ use gpui_kit::{
         list::{List, ListState},
         menu::{DropdownMenu, PopupMenuItem},
         popover::Popover,
+        resizable::{ResizableState, h_resizable, resizable_panel},
         sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem},
         status_bar::StatusBar,
         table::{DataTable, TableEvent, TableState},
@@ -21,17 +23,32 @@ use gpui_kit::{
     prelude::*,
     px, rems,
 };
-use podsight_core::{Backend, Cluster, PodList, WatchState};
+use podsight_core::{Backend, Cluster, PodList, PodRow, WatchState};
 
 use crate::{
     namespace_list::{NamespaceList, Namespaces, NamespacesChosen},
-    pod_table::{Grouping, PodTable, Sorted},
+    pod_table::{Clicked, Grouping, PodTable, Sorted},
+    pod_view::{PodView, PodViewEvent},
 };
+
+actions!(podsight, [OpenDetails, CloseDetails]);
+
+const KEY_CONTEXT: &str = "Cluster";
+
+/// Call this after `gpui_kit::init`. With the same context, the last binding
+/// comes first, and the table's own Escape clears the selection.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("enter", OpenDetails, Some("Cluster > DataTable")),
+        KeyBinding::new("escape", CloseDetails, Some("Cluster > DataTable")),
+        KeyBinding::new("escape", CloseDetails, Some(KEY_CONTEXT)),
+    ]);
+}
 
 /// Ages and health depend on the time, not only on what the cluster sends.
 const TICK: Duration = Duration::from_secs(30);
 
-/// One connected cluster: the sidebar and the pods.
+/// One connected cluster: the sidebar, the pods, and the details of one.
 pub struct ClusterView {
     backend: Rc<Backend>,
     cluster: Cluster,
@@ -49,9 +66,18 @@ pub struct ClusterView {
     selected: usize,
     table: Entity<TableState<PodTable>>,
     has_resized_columns: bool,
+    /// The pod in the panel next to the list.
+    details: Option<Details>,
+    /// Remembers the panel's width while it is closed.
+    panels: Entity<ResizableState>,
     _watching_namespaces: Task<()>,
     _ticking: Task<()>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
+}
+
+struct Details {
+    view: Entity<PodView>,
+    _closed: Subscription,
 }
 
 struct Watched {
@@ -117,15 +143,29 @@ impl ClusterView {
                     this.update_table(cx, |table| table.set_filter(text));
                 }
             }),
-            cx.subscribe(&table, |this, table, event: &TableEvent, cx| match event {
-                TableEvent::ColumnWidthsChanged(widths) => {
-                    this.has_resized_columns = true;
-                    table.update(cx, |table, _| {
-                        table.delegate_mut().widths = Some(widths.clone());
-                    });
-                }
-                TableEvent::SelectRow(row) => this.skip_heading(*row, cx),
-                _ => {}
+            cx.subscribe_in(
+                &table,
+                window,
+                |this, table, event: &TableEvent, window, cx| match event {
+                    TableEvent::ColumnWidthsChanged(widths) if this.details.is_none() => {
+                        this.has_resized_columns = true;
+                        table.update(cx, |table, _| {
+                            table.delegate_mut().widths = Some(widths.clone());
+                        });
+                    }
+                    TableEvent::SelectRow(row) => {
+                        this.skip_heading(*row, cx);
+                        // The panel follows the arrow keys, but only a click or
+                        // Enter opens it.
+                        if this.details.is_some() {
+                            this.open_selected(window, cx);
+                        }
+                    }
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(&table, window, |this, _, Clicked(pod), window, cx| {
+                this.open(pod, window, cx);
             }),
             cx.subscribe(&table, |this, _, _: &Sorted, cx| {
                 this.update_table(cx, |_| {});
@@ -150,6 +190,8 @@ impl ClusterView {
             selected: 0,
             table,
             has_resized_columns: false,
+            details: None,
+            panels: cx.new(|_| ResizableState::default()),
             _ticking: cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(TICK).await;
@@ -312,7 +354,7 @@ impl ClusterView {
     /// pointer. So from the first press on, every column keeps its width.
     fn hold_column_widths(&mut self, cx: &mut Context<Self>) {
         let table = self.table.read(cx);
-        if table.delegate().widths.is_none() {
+        if table.delegate().widths.is_none() && !table.delegate().is_compact {
             let widths = (0..).map_while(|column| table.col_width(column)).collect();
             self.update_table(cx, |table| table.widths = Some(widths));
         }
@@ -350,6 +392,37 @@ impl ClusterView {
         } else {
             self.selected = row;
         }
+    }
+
+    /// Shows a pod in the panel next to the list.
+    fn open(&mut self, pod: &PodRow, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.details.as_ref();
+        if open.is_some_and(|details| details.view.read(cx).is_about(pod)) {
+            return;
+        }
+        let view = cx.new(|cx| PodView::new(&self.backend, &self.cluster, pod, cx));
+        self.details = Some(Details {
+            _closed: cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+                PodViewEvent::Close => this.close(window, cx),
+            }),
+            view,
+        });
+        self.update_table(cx, |table| table.is_compact = true);
+    }
+
+    fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let table = self.table.read(cx);
+        let row = table.selected_row();
+        if let Some(pod) = row.and_then(|row| table.delegate().pod(row)).cloned() {
+            self.open(&pod, window, cx);
+        }
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.details = None;
+        self.update_table(cx, |table| table.is_compact = false);
+        // The panel may have had the focus.
+        self.focus_handle(cx).focus(window, cx);
     }
 
     fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -588,6 +661,42 @@ impl ClusterView {
     }
 }
 
+impl ClusterView {
+    fn list_and_details(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let list = div()
+            .relative()
+            .size_full()
+            .child(
+                DataTable::new(&self.table)
+                    .accessibility_label("Pods")
+                    .bordered(false),
+            )
+            .child(self.press_listener(cx));
+        let details = self.details.as_ref().map(|details| {
+            div()
+                .size_full()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(details.view.clone())
+        });
+        h_resizable("list-and-details")
+            .with_state(&self.panels)
+            .child(
+                resizable_panel()
+                    .size_range(px(220.)..Pixels::MAX)
+                    .child(list),
+            )
+            .child(
+                resizable_panel()
+                    .fixed()
+                    .size(px(440.))
+                    .size_range(px(320.)..Pixels::MAX)
+                    .visible(details.is_some())
+                    .children(details),
+            )
+    }
+}
+
 impl Focusable for ClusterView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.table.focus_handle(cx)
@@ -599,6 +708,17 @@ impl Render for ClusterView {
         let (status, status_icon) = self.status();
 
         div()
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|this, _: &OpenDetails, window, cx| {
+                this.open_selected(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseDetails, window, cx| {
+                if this.details.is_some() {
+                    this.close(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .h_flex()
             .size_full()
             .items_stretch()
@@ -610,18 +730,7 @@ impl Render for ClusterView {
                     .min_w_0()
                     .child(self.toolbar(cx))
                     .children(self.problem(cx))
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_h_0()
-                            .child(
-                                DataTable::new(&self.table)
-                                    .accessibility_label("Pods")
-                                    .bordered(false),
-                            )
-                            .child(self.press_listener(cx)),
-                    )
+                    .child(div().flex_1().min_h_0().child(self.list_and_details(cx)))
                     .child(
                         StatusBar::new()
                             .left(
