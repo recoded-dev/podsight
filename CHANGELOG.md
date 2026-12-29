@@ -11,7 +11,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com) and [Semanti
 - See a cluster's pods, updated live, with the same status words as `kubectl`. Pods that need attention come first: failing ones, and ones that take more than a minute to start or stop.
 - Group pods by health, namespace or node, and filter them by name.
 - Click a column's title to sort the pods, and again to turn the order around. Groups stay in place, so problems stay on top.
-- Switch between namespaces next to the other pod filters. If you are not allowed to list them, type the name.
+- Switch between namespaces next to the other pod filters, or tick several to see them together. If you are not allowed to list them, type the name. If you may not see one of them, PodSight says so and still shows the others.
 - When the connection is lost, the last known pods stay visible and are marked as possibly out of date. PodSight reconnects by itself.
 - Cancel a connection attempt. PodSight also gives up by itself, and says why, when a cluster doesn't answer within 15 seconds or signing in takes longer than 2 minutes.
 - On macOS, login commands such as `aws` are found when PodSight is opened from Finder. If one is missing, PodSight names it.

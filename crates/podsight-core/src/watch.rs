@@ -32,7 +32,7 @@ const RETRY_SECONDS: [u64; 4] = [1, 2, 5, 10];
 const REFUSALS: usize = 5;
 
 /// The resources of one kind at one moment, sorted by namespace and name.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WatchedList<T> {
     pub items: Vec<Arc<T>>,
     pub state: WatchState,
@@ -55,6 +55,62 @@ pub enum WatchState {
     Stopped {
         message: String,
     },
+    /// Some of several watches have stopped. The others are live.
+    Incomplete {
+        message: String,
+    },
+}
+
+impl<T> WatchedList<T> {
+    /// Kubernetes can list one namespace or all of them, but not a few. So
+    /// those are watched one by one, and this makes one list of them. Pass
+    /// them in the order of their namespaces, to keep the items sorted.
+    pub fn combine<'a>(lists: impl IntoIterator<Item = &'a Self>) -> Self
+    where
+        T: 'a,
+    {
+        let mut items = Vec::new();
+        let (mut is_loading, mut is_live) = (false, false);
+        let (mut reconnecting, mut stopped) = (Vec::new(), Vec::new());
+        for list in lists {
+            items.extend(list.items.iter().cloned());
+            let (messages, message) = match &list.state {
+                WatchState::Loading => {
+                    is_loading = true;
+                    continue;
+                }
+                WatchState::Live => {
+                    is_live = true;
+                    continue;
+                }
+                WatchState::Reconnecting { message } => (&mut reconnecting, message),
+                WatchState::Stopped { message } | WatchState::Incomplete { message } => {
+                    (&mut stopped, message)
+                }
+            };
+            // Without a connection, they all say the same.
+            if !messages.contains(&message.as_str()) {
+                messages.push(message.as_str());
+            }
+        }
+        let state = if is_loading {
+            WatchState::Loading
+        } else if !reconnecting.is_empty() {
+            WatchState::Reconnecting {
+                message: reconnecting.join("; "),
+            }
+        } else if stopped.is_empty() {
+            WatchState::Live
+        } else {
+            let message = stopped.join("; ");
+            if is_live {
+                WatchState::Incomplete { message }
+            } else {
+                WatchState::Stopped { message }
+            }
+        };
+        Self { items, state }
+    }
 }
 
 /// Follows a cluster's resources of one kind until it is dropped.
@@ -292,5 +348,63 @@ impl From<watcher::Error> for Error {
             watcher::Error::WatchError(status) => kube::Error::Api(status).into(),
             watcher::Error::NoResourceVersion => Self::WatchFailed,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(items: &[&'static str], state: WatchState) -> WatchedList<&'static str> {
+        WatchedList {
+            items: items.iter().copied().map(Arc::new).collect(),
+            state,
+        }
+    }
+
+    fn reconnecting(message: &str) -> WatchState {
+        let message = message.to_owned();
+        WatchState::Reconnecting { message }
+    }
+
+    fn stopped(message: &str) -> WatchState {
+        let message = message.to_owned();
+        WatchState::Stopped { message }
+    }
+
+    #[test]
+    fn several_lists_become_one() {
+        use WatchState::{Live, Loading};
+
+        let combine = |states: &[WatchState]| {
+            let lists: Vec<_> = states
+                .iter()
+                .zip(["a", "b", "c"])
+                .map(|(state, item)| list(&[item], state.clone()))
+                .collect();
+            let all = WatchedList::combine(&lists);
+            assert_eq!(all.items.len(), states.len(), "no items get lost");
+            all.state
+        };
+        assert_eq!(combine(&[Live, Live]), Live);
+        assert_eq!(combine(&[Live, Loading, stopped("x")]), Loading);
+        assert_eq!(
+            combine(&[Live, reconnecting("x"), stopped("y")]),
+            reconnecting("x")
+        );
+        assert_eq!(
+            combine(&[reconnecting("x"), reconnecting("x")]),
+            reconnecting("x")
+        );
+        assert_eq!(
+            combine(&[stopped("x"), stopped("y"), stopped("x")]),
+            stopped("x; y")
+        );
+        assert_eq!(
+            combine(&[Live, stopped("x")]),
+            WatchState::Incomplete {
+                message: "x".to_owned()
+            }
+        );
     }
 }

@@ -16,7 +16,7 @@ Finish milestones in order. Each ends in something usable.
 - [x] Live updates through a watcher
 - [x] Group pods by health, namespace or node, and filter them by name
 - [x] Sort by any column, within the groups
-- [x] Namespace switcher that also works when listing namespaces is forbidden
+- [x] Namespace switcher for one, several or all, that also works when listing namespaces is forbidden
 - [x] Context always visible, and the namespace wherever it applies
 - [x] Start page to choose a cluster, and the way back to it
 - [x] Several workspaces next to each other

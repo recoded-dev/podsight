@@ -389,3 +389,93 @@ async fn a_click_on_a_header_sorts_within_the_groups(cx: &mut TestAppContext) {
     press(cx, window, &["up"]);
     assert_eq!(selected(cx, window).as_deref(), Some("z"));
 }
+
+#[gpui_kit::test]
+async fn several_namespaces_can_be_combined(cx: &mut TestAppContext) {
+    let server = FakeCluster::start();
+    server.put_pod("blog", "api", RUNNING);
+    server.put_pod("shop", "web", RUNNING);
+    server.put_pod("test", "job", RUNNING);
+    let window = open_cluster(cx, &server).await;
+    // The names of the namespaces arrive separately.
+    click(cx, window, "namespace");
+    wait_for_label(cx, window, ("namespace", 3_usize), "test");
+    press(cx, window, &["escape"]);
+
+    pick_namespace(cx, window, "shop");
+    wait_for_label(cx, window, "pod-count", "1");
+    let lists_of_shop = || {
+        let requests = server.requests();
+        let is_shop = |path: &&String| *path == "/api/v1/namespaces/shop/pods";
+        requests.iter().filter(is_shop).count()
+    };
+    let before = lists_of_shop();
+
+    // The chosen one comes first: all, shop, blog, test.
+    click(cx, window, "namespace");
+    cx.run_until_parked();
+    assert_eq!(label(cx, window, ("namespace", 1_usize)), "shop");
+    click(cx, window, ("tick", 3_usize));
+    wait_for_label(cx, window, "pod-count", "2");
+    assert_eq!(rows(cx, window), ["Healthy, 2", "web", "job"]);
+    assert_eq!(label(cx, window, "namespace"), "Namespace: shop, test");
+    // The list is still open.
+    click(cx, window, ("tick", 2_usize));
+    wait_for_label(cx, window, "pod-count", "3");
+    click(cx, window, ("tick", 1_usize));
+    wait_for_label(cx, window, "pod-count", "2");
+    assert_eq!(rows(cx, window), ["Healthy, 2", "api", "job"]);
+    assert!(
+        lists_of_shop() <= before + 1,
+        "shop was watched all the time, so it was not listed again"
+    );
+
+    // They can be grouped, and are followed.
+    press(cx, window, &["escape"]);
+    click(cx, window, "group-by");
+    press(cx, window, &["down", "enter"]);
+    server.put_pod("test", "job-2", RUNNING);
+    wait_for_label(cx, window, "pod-count", "3");
+    assert_eq!(
+        rows(cx, window),
+        ["blog, 1", "api", "test, 2", "job", "job-2"]
+    );
+
+    // The first choice is all of them again.
+    click(cx, window, "namespace");
+    click(cx, window, ("namespace", 0_usize));
+    wait_for_label(cx, window, "pod-count", "4");
+    assert_eq!(label(cx, window, "namespace"), "Namespace: All namespaces");
+    press(cx, window, &["down"]);
+    assert_eq!(selected(cx, window).as_deref(), Some("api"));
+}
+
+#[gpui_kit::test]
+async fn one_refused_namespace_does_not_hide_the_others(cx: &mut TestAppContext) {
+    let server = FakeCluster::start();
+    server.put_pod("shop", "web", RUNNING);
+    server.put_pod("secret", "api", RUNNING);
+    server.forbid("/api/v1/namespaces");
+    server.forbid("/api/v1/namespaces/secret/pods");
+    let window = open_cluster(cx, &server).await;
+    pick_namespace(cx, window, "shop");
+
+    // With the keyboard, and a name that is not in the list.
+    click(cx, window, "namespace");
+    cx.run_until_parked();
+    with_window(cx, window, |window, cx| window.input("secret", cx));
+    press(cx, window, &["secondary-enter"]);
+    wait_for_label(cx, window, "status", "Partly live");
+    assert_eq!(
+        label(cx, window, "problem"),
+        "Some pods are missing or out of date. Reason: you are not allowed to list pods in namespace secret"
+    );
+    assert_eq!(rows(cx, window), ["Healthy, 1", "web"]);
+
+    // Both are still chosen after reconnecting.
+    server.allow_all();
+    press(cx, window, &["escape"]);
+    click(cx, window, "reconnect");
+    wait_for_label(cx, window, "status", "Live");
+    assert_eq!(label(cx, window, "pod-count"), "2");
+}

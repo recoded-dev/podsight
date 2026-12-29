@@ -9,6 +9,7 @@ use podsight_core::{Backend, Contexts, Result};
 use crate::{
     cluster_picker::{ClusterPicker, Connected},
     cluster_view::{ClusterEvent, ClusterView, Summary},
+    namespace_list::Namespaces,
 };
 
 /// One tile of the strip: first the choice of a cluster, then that cluster.
@@ -16,8 +17,8 @@ pub struct Workspace {
     backend: Rc<Backend>,
     picker: Entity<ClusterPicker>,
     cluster: Option<OpenCluster>,
-    /// The context and namespace to go back to after a reconnect.
-    resume: Option<(String, Option<String>)>,
+    /// The context and namespaces to go back to after a reconnect.
+    resume: Option<(String, Namespaces)>,
     /// Only the workspace on screen may take the focus.
     is_in_front: bool,
     _connected: Subscription,
@@ -82,13 +83,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let namespace = match self.resume.take() {
-            Some((context, namespace)) if context == cluster.context() => namespace,
-            _ => cluster.namespace().map(str::to_owned),
+        let namespaces = match self.resume.take() {
+            Some((context, namespaces)) if context == cluster.context() => namespaces,
+            _ => cluster.namespace().map(str::to_owned).into_iter().collect(),
         };
         let view = cx.new(|cx| {
             let backend = self.backend.clone();
-            ClusterView::new(backend, cluster.clone(), namespace, window, cx)
+            ClusterView::new(backend, cluster.clone(), namespaces, window, cx)
         });
         self.cluster = Some(OpenCluster {
             _subscriptions: [
@@ -130,9 +131,10 @@ impl Workspace {
         });
         self.resume = match event {
             ClusterEvent::Switch => None,
-            ClusterEvent::Reconnect { context, namespace } => {
-                Some((context.clone(), namespace.clone()))
-            }
+            ClusterEvent::Reconnect {
+                context,
+                namespaces,
+            } => Some((context.clone(), namespaces.clone())),
         };
         self.focus(window, cx);
         cx.notify();
