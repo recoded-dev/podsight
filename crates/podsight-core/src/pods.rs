@@ -85,18 +85,7 @@ impl PodRow {
 
     /// The pod's age, short enough for a table.
     pub fn age(&self, now: SystemTime) -> Option<String> {
-        let minutes = now
-            .duration_since(self.created?)
-            .unwrap_or_default()
-            .as_secs()
-            / 60;
-        let hours = minutes / 60;
-        Some(match (minutes, hours) {
-            (0, _) => "<1m".to_owned(),
-            (_, 0) => format!("{minutes}m"),
-            (_, 1..48) => format!("{hours}h"),
-            _ => format!("{}d", hours / 24),
-        })
+        Some(age(self.created?, now))
     }
 }
 
@@ -273,6 +262,18 @@ pub(crate) fn exit_reason(terminated: &ContainerStateTerminated) -> String {
         (Some(reason), _) if !reason.is_empty() => reason.to_owned(),
         (_, Some(signal)) if signal != 0 => format!("Signal:{signal}"),
         _ => format!("ExitCode:{}", terminated.exit_code),
+    }
+}
+
+/// How long ago something was, in one unit.
+pub(crate) fn age(since: SystemTime, now: SystemTime) -> String {
+    let minutes = now.duration_since(since).unwrap_or_default().as_secs() / 60;
+    let hours = minutes / 60;
+    match (minutes, hours) {
+        (0, _) => "<1m".to_owned(),
+        (_, 0) => format!("{minutes}m"),
+        (_, 1..48) => format!("{hours}h"),
+        _ => format!("{}d", hours / 24),
     }
 }
 

@@ -52,6 +52,35 @@ async fn a_click_opens_the_details_and_they_stay_current(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+async fn events_are_listed_from_new_to_old(cx: &mut TestAppContext) {
+    let (server, window) = open_cluster(cx).await;
+    server.add_event("shop", "api", "Pulled", "about another pod", 1);
+    click(cx, window, ("row", 2_usize));
+    wait_for_label(cx, window, "events-note", "None. Kubernetes usually keeps");
+
+    server.add_event("shop", "web", "BackOff", "Back-off restarting", 9);
+    server.add_event("shop", "web", "Started", "Container started", 2);
+    wait_for_label(cx, window, ("event", 1_usize), "Started, 2 times, ");
+    assert!(label(cx, window, ("event", 0_usize)).starts_with("BackOff, 9 times, "));
+    assert_eq!(label(cx, window, ("event", 2_usize)), "");
+    assert_eq!(label(cx, window, "events-note"), "");
+}
+
+#[gpui_kit::test]
+async fn details_work_without_permission_for_events(cx: &mut TestAppContext) {
+    let (server, window) = open_cluster(cx).await;
+    server.forbid("/api/v1/namespaces/shop/events");
+    click(cx, window, ("row", 2_usize));
+    wait_for_label(
+        cx,
+        window,
+        "events-note",
+        "you are not allowed to see the events",
+    );
+    assert_eq!(label(cx, window, "container-app"), "app, Running");
+}
+
+#[gpui_kit::test]
 async fn the_keyboard_opens_moves_and_closes(cx: &mut TestAppContext) {
     let (_server, window) = open_cluster(cx).await;
     press(cx, window, &["down"]);

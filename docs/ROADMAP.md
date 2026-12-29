@@ -26,7 +26,7 @@ Finish milestones in order. Each ends in something usable.
 ## M2: Understand a pod
 
 - [x] Detail panel next to the list, with containers and conditions
-- [ ] Events of a pod
+- [x] Events of a pod
 - [ ] Explanations for `Pending`, `ImagePullBackOff`, `CrashLoopBackOff`, `OOMKilled` and failing probes
 - [ ] Open details in a tab of their own
 - [ ] Streaming logs with container choice, and back and forward between logs and overview

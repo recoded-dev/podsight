@@ -16,7 +16,9 @@ use tokio::{
 
 use kube::Client;
 
-use crate::{Contexts, Error, PodDetails, PodWatch, Result, Watch, shell_path::ShellPath, watch};
+use crate::{
+    Contexts, Error, PodDetails, PodEvent, PodWatch, Result, Watch, shell_path::ShellPath, watch,
+};
 
 /// How long each step of a connection may take.
 #[derive(Clone, Copy)]
@@ -135,6 +137,19 @@ impl Backend {
             client,
             namespace,
             name,
+            self.list_limit(cluster),
+        )
+    }
+
+    /// Follows the events of one pod. `uid` tells it apart from an earlier pod
+    /// with the same name.
+    pub fn watch_events(&self, cluster: &Cluster, namespace: &str, uid: &str) -> Watch<PodEvent> {
+        let client = cluster.client.clone();
+        watch::events(
+            &self.runtime,
+            client,
+            namespace,
+            uid,
             self.list_limit(cluster),
         )
     }

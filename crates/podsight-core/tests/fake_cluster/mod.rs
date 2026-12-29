@@ -38,6 +38,8 @@ struct State {
     version: u64,
     pods: BTreeMap<(String, String), String>,
     namespaces: BTreeMap<String, String>,
+    /// By namespace, and the pod they are about.
+    events: Vec<(String, String, String)>,
     changes: Vec<Change>,
     /// Goes up when the server restarts, which ends all open watches.
     generation: u64,
@@ -50,6 +52,7 @@ struct State {
 enum Kind {
     Pod,
     Namespace,
+    Event,
 }
 
 #[derive(Clone)]
@@ -90,6 +93,20 @@ impl FakeCluster {
             if let Some(pod) = state.pods.remove(&key) {
                 state.record(Kind::Pod, "DELETED", namespace, name, &pod);
             }
+        });
+    }
+
+    /// Something that happened to a pod on New Year's Day at noon and this many
+    /// seconds.
+    pub fn add_event(&self, namespace: &str, pod: &str, reason: &str, message: &str, seconds: u8) {
+        self.shared.change(|state| {
+            let version = state.version + 1;
+            let uid = format!("uid-of-{pod}");
+            let event = format!(
+                r#"{{"apiVersion":"v1","kind":"Event","metadata":{{"name":"event-{version}","namespace":"{namespace}","resourceVersion":"{version}"}},"involvedObject":{{"kind":"Pod","uid":"{uid}"}},"type":"Warning","reason":"{reason}","message":"{message}","count":{seconds},"lastTimestamp":"2026-01-01T12:00:{seconds:02}Z"}}"#
+            );
+            state.record(Kind::Event, "ADDED", namespace, &uid, &event);
+            state.events.push((namespace.to_owned(), uid, event));
         });
     }
 
@@ -209,9 +226,10 @@ impl Shared {
             let body = r#"{"kind":"Status","apiVersion":"v1","status":"Failure","message":"pods is forbidden: User \"fake-user\"","reason":"Forbidden","code":403}"#;
             return respond(&mut stream, "403 Forbidden", body);
         }
-        let namespace = path
+        let (namespace, resource) = path
             .strip_prefix("/api/v1/namespaces/")
-            .and_then(|rest| rest.strip_suffix("/pods"));
+            .and_then(|rest| rest.split_once('/'))
+            .unzip();
         if path == "/version" {
             drop(state);
             let body = r#"{"major":"1","minor":"37","gitVersion":"v1.37.0-fake","gitCommit":"","gitTreeState":"","buildDate":"","goVersion":"","compiler":"","platform":""}"#;
@@ -220,7 +238,8 @@ impl Shared {
         let kind = match path {
             "/api/v1/namespaces" => Kind::Namespace,
             "/api/v1/pods" => Kind::Pod,
-            _ if namespace.is_some() => Kind::Pod,
+            _ if resource == Some("pods") => Kind::Pod,
+            _ if resource == Some("events") => Kind::Event,
             _ => {
                 drop(state);
                 return respond(&mut stream, "404 Not Found", "{}");
@@ -238,6 +257,11 @@ impl Shared {
         };
         if !query.contains("watch=true") {
             let (name, items): (_, Vec<_>) = match kind {
+                Kind::Event => {
+                    let events = state.events.iter();
+                    let events = events.filter(|(namespace, uid, _)| is_included(namespace, uid));
+                    ("Event", events.map(|(.., event)| event.clone()).collect())
+                }
                 Kind::Namespace => ("Namespace", state.namespaces.values().cloned().collect()),
                 Kind::Pod => {
                     let pods = state.pods.iter();

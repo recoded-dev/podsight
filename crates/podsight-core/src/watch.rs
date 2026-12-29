@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt::Debug, pin::pin, sync::Arc, time::Duration
 
 use futures_util::StreamExt;
 use k8s_openapi::{
-    api::core::v1::{Namespace, Pod},
+    api::core::v1::{self as api, Namespace, Pod},
     serde::de::DeserializeOwned,
 };
 use kube::{
@@ -16,7 +16,7 @@ use tokio::{
     time::{Instant, sleep, timeout_at},
 };
 
-use crate::{Error, PodDetails, PodRow};
+use crate::{Error, PodDetails, PodEvent, PodRow};
 
 /// How long a watch request stays open before kube-rs starts the next one.
 /// A connection that dies silently, for example when the computer sleeps, is
@@ -180,6 +180,26 @@ pub(crate) fn pod(
     start(runtime, api, action, selector, limit, |pod: &Pod| {
         PodDetails::new(pod)
     })
+}
+
+pub(crate) fn events(
+    runtime: &Runtime,
+    client: Client,
+    namespace: &str,
+    uid: &str,
+    limit: Duration,
+) -> Watch<PodEvent> {
+    let api = Api::namespaced(client, namespace);
+    let action = format!("see the events in namespace {namespace}");
+    let selector = Some(format!("involvedObject.uid={uid}"));
+    start(
+        runtime,
+        api,
+        action,
+        selector,
+        limit,
+        |event: &api::Event| PodEvent::new(event),
+    )
 }
 
 pub(crate) fn namespaces(runtime: &Runtime, client: Client, limit: Duration) -> Watch<String> {

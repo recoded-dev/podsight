@@ -1,8 +1,8 @@
 use std::{rc::Rc, sync::Arc, time::SystemTime};
 
 use gpui_kit::{
-    App, Context, Div, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Rems,
-    Render, Role, ScrollHandle, SharedString, Styled, Task, Window,
+    App, Context, Div, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Render,
+    Role, ScrollHandle, SharedString, Styled, Task, Window,
     base::TestSupportExt,
     component::{
         ActiveTheme, Icon, IconName, Sizable, StyledExt,
@@ -17,26 +17,39 @@ use gpui_kit::{
     rems,
 };
 use podsight_core::{
-    Backend, Cluster, Container, ContainerRole, ContainerState, PodCondition, PodDetails, PodRow,
-    WatchState,
+    Backend, Cluster, Container, ContainerRole, ContainerState, PodCondition, PodDetails, PodEvent,
+    PodRow, WatchState, WatchedList, newest_first,
 };
 
-use crate::status::status_label;
+use crate::{
+    event_row::event_row,
+    status::status_label,
+    text::{LINE_HEIGHT, line_icon, text},
+};
 
 /// Everything about one pod.
 pub struct PodView {
+    backend: Rc<Backend>,
+    cluster: Cluster,
     namespace: SharedString,
     name: SharedString,
     /// The last known ones, also after the pod was deleted.
     details: Option<Arc<PodDetails>>,
     is_deleted: bool,
     state: WatchState,
+    /// Missing until it is known which pod has this name.
+    events: Option<Events>,
     scroll: ScrollHandle,
     focus: FocusHandle,
     _watching: Task<()>,
 }
 
-const LINE_HEIGHT: Rems = Rems(1.5);
+struct Events {
+    /// The pod they are about.
+    uid: String,
+    list: WatchedList<PodEvent>,
+    _watching: Task<()>,
+}
 
 pub enum PodViewEvent {
     Close,
@@ -53,11 +66,14 @@ impl PodView {
     ) -> Self {
         let mut pods = backend.watch_pod(cluster, &pod.namespace, &pod.name);
         Self {
+            backend: backend.clone(),
+            cluster: cluster.clone(),
             namespace: pod.namespace.clone().into(),
             name: pod.name.clone().into(),
             details: None,
             is_deleted: false,
             state: WatchState::Loading,
+            events: None,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             _watching: cx.spawn(async move |this, cx| {
@@ -70,6 +86,7 @@ impl PodView {
                         };
                         this.state = list.state;
                         if let Some(details) = list.items.into_iter().next() {
+                            this.watch_events(&details.uid, cx);
                             this.details = Some(details);
                         }
                         cx.notify();
@@ -84,6 +101,36 @@ impl PodView {
 
     pub fn is_about(&self, pod: &PodRow) -> bool {
         self.namespace == pod.namespace && self.name == pod.name
+    }
+
+    fn watch_events(&mut self, uid: &str, cx: &Context<Self>) {
+        if self.events.as_ref().is_some_and(|events| events.uid == uid) {
+            return;
+        }
+        let mut events = self
+            .backend
+            .watch_events(&self.cluster, &self.namespace, uid);
+        self.events = Some(Events {
+            uid: uid.to_owned(),
+            list: WatchedList {
+                items: Vec::new(),
+                state: WatchState::Loading,
+            },
+            _watching: cx.spawn(async move |this, cx| {
+                while let Some(mut list) = events.next().await {
+                    list.items = newest_first(list.items);
+                    let update = this.update(cx, |this, cx| {
+                        if let Some(events) = &mut this.events {
+                            events.list = list;
+                            cx.notify();
+                        }
+                    });
+                    if update.is_err() {
+                        return;
+                    }
+                }
+            }),
+        });
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -170,7 +217,7 @@ impl PodView {
         )
     }
 
-    fn overview(details: &PodDetails, cx: &App) -> impl IntoElement + use<> {
+    fn overview(&self, details: &PodDetails, cx: &App) -> impl IntoElement + use<> {
         let pod = &details.row;
         let now = SystemTime::now();
         let age = pod.age(now).map(|age| format!("{age} ago"));
@@ -213,6 +260,28 @@ impl PodView {
                     })),
                 )
             })
+            .children(self.events.as_ref().map(|events| {
+                let list = &events.list;
+                let note = match &list.state {
+                    WatchState::Stopped { message } => Some(message.clone()),
+                    WatchState::Loading => Some("Loading…".to_owned()),
+                    _ if list.items.is_empty() => {
+                        Some("None. Kubernetes usually keeps events for only an hour.".to_owned())
+                    }
+                    _ => None,
+                };
+                let rows = list.items.iter().enumerate();
+                section("Events", cx)
+                    .children(note.map(|note| {
+                        div()
+                            .id("events-note")
+                            .test_support()
+                            .aria_label(note.clone())
+                            .text_color(cx.theme().muted_foreground)
+                            .child(note)
+                    }))
+                    .children(rows.map(|(place, event)| event_row(place, event, now, cx)))
+            }))
     }
 }
 
@@ -327,14 +396,7 @@ fn condition_row(condition: &PodCondition, cx: &App) -> impl IntoElement + use<>
         .h_flex()
         .items_start()
         .gap_2()
-        .child(
-            Icon::new(icon)
-                .small()
-                // Half of what the line is higher than the icon.
-                .mt(rems(0.3125))
-                .flex_shrink_0()
-                .text_color(color),
-        )
+        .child(line_icon(icon).text_color(color))
         .child(
             div()
                 .v_flex()
@@ -347,15 +409,6 @@ fn condition_row(condition: &PodCondition, cx: &App) -> impl IntoElement + use<>
                         .text_color(theme.muted_foreground)
                 })),
         )
-}
-
-/// Text that the user can select and copy. A label has a line height of its
-/// own, which wouldn't line up with other text.
-pub fn text(id: &'static str, text: impl Into<SharedString>) -> Label {
-    Label::new(text)
-        .id(id)
-        .selectable(true)
-        .line_height(LINE_HEIGHT)
 }
 
 /// For the middle of a sentence.
@@ -402,7 +455,7 @@ impl Render for PodView {
                             .children(
                                 self.details
                                     .as_ref()
-                                    .map(|details| Self::overview(details, cx)),
+                                    .map(|details| self.overview(details, cx)),
                             ),
                     ),
             )
