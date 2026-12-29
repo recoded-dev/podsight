@@ -333,7 +333,7 @@ users: [{{ name: dev, user: {user} }}]
             Some(fake_shell(&setup, Duration::from_secs(20)))
         });
 
-        assert!(matches!(error, Error::Kube(_)), "{error}");
+        assert!(matches!(error, Error::Unreachable), "{error}");
     }
 
     #[cfg(unix)]
@@ -390,6 +390,17 @@ users: [{{ name: dev, user: {user} }}]
         drop(backend);
 
         assert!(closing.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_server_name_that_does_not_exist_is_explained() {
+        let backend = backend(Duration::from_secs(20), Duration::from_secs(20));
+        // Names that end in .invalid never exist.
+        let contexts = contexts("http://cluster.invalid", "{}");
+        let result = backend
+            .runtime
+            .block_on(backend.connect(&contexts, "kind-dev"));
+        assert!(matches!(result, Err(Error::Unreachable)), "{result:?}");
     }
 
     #[test]

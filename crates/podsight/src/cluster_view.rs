@@ -372,11 +372,21 @@ impl ClusterView {
             (None, _) => "The pods could not be loaded",
         };
         let message = SharedString::from(format!("Reason: {message}"));
-        let alert = if is_final {
-            Alert::error("problem-text", message.clone())
+        let (alert, color) = if is_final {
+            (
+                Alert::error("problem-text", message.clone()),
+                cx.theme().red,
+            )
         } else {
-            Alert::warning("problem-text", message.clone())
+            (
+                Alert::warning("problem-text", message.clone()),
+                cx.theme().yellow,
+            )
         };
+        // Yellow text on a yellow background is hard to read.
+        let alert = alert
+            .icon(Icon::new(IconName::TriangleAlert).text_color(color))
+            .text_color(cx.theme().foreground);
         let context = self.cluster.context().to_owned();
         let namespace = self.namespace.clone();
         Some(

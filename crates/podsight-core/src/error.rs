@@ -44,6 +44,11 @@ pub enum Error {
         .0.as_secs()
     )]
     ServerTimeout(Duration),
+    #[error(
+        "the cluster cannot be reached. Check that it is running and that you are \
+         on the right network or VPN."
+    )]
+    Unreachable,
     #[error("the cluster did not accept your login. Sign in again, then reconnect.")]
     Unauthorized,
     #[error("you are not allowed to {0}")]
@@ -80,6 +85,10 @@ impl From<kube::Error> for Error {
             if let Some(auth) = current.downcast_ref::<AuthError>() {
                 return Self::from_login(auth);
             }
+            if is_unreachable(current) {
+                tracing::debug!(%error, "the cluster cannot be reached");
+                return Self::Unreachable;
+            }
             cause = current.source();
         }
         match &error {
@@ -87,6 +96,26 @@ impl From<kube::Error> for Error {
             _ => Self::Kube(error),
         }
     }
+}
+
+/// kube-rs only says "client error (Connect)", also for problems with a
+/// certificate, so look at the cause below it.
+fn is_unreachable(cause: &(dyn std::error::Error + 'static)) -> bool {
+    use std::io::ErrorKind;
+
+    let kind = cause.downcast_ref().map(std::io::Error::kind);
+    matches!(
+        kind,
+        Some(
+            ErrorKind::ConnectionRefused
+                | ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::HostUnreachable
+                | ErrorKind::NetworkUnreachable
+                | ErrorKind::NetworkDown
+                | ErrorKind::TimedOut
+        ) // The type behind this one is private.
+    ) || cause.to_string() == "dns error"
 }
 
 impl Error {

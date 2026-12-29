@@ -74,7 +74,12 @@ async fn an_unreachable_cluster_shows_an_error(cx: &mut TestAppContext) {
     let window = open(cx, contexts(&format!("http://{address}"))).await;
 
     click(cx, window, "context-kind-dev");
-    wait_for_label(cx, window, "status", "Could not connect to kind-dev:");
+    wait_for_label(
+        cx,
+        window,
+        "status",
+        "Could not connect to kind-dev: the cluster cannot be reached.",
+    );
 }
 
 #[gpui_kit::test]
