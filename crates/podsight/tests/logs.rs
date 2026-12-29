@@ -1,0 +1,149 @@
+//! Reads the logs of a pod, in the panel next to the list.
+
+mod support;
+
+use gpui_kit::{AnyWindowHandle, ScrollDelta, TestAppContext, point, px, test::TestWindowExt};
+use support::{
+    click, contexts,
+    fake_cluster::{FakeCluster, PENDING, RUNNING},
+    label, open, press, wait_for_label, with_window,
+};
+
+async fn open_logs(cx: &mut TestAppContext, server: &FakeCluster) -> AnyWindowHandle {
+    let window = open(cx, contexts(&server.url)).await;
+    click(cx, window, "context-kind-dev");
+    wait_for_label(cx, window, "pod-count", "1");
+    click(cx, window, ("row", 1_usize));
+    wait_for_label(cx, window, "details-status", "");
+    click(cx, window, "Logs");
+    cx.run_until_parked();
+    window
+}
+
+fn running() -> FakeCluster {
+    let server = FakeCluster::start();
+    server.put_pod("shop", "web", RUNNING);
+    server
+}
+
+/// Reads the logs like a user would take them somewhere else.
+fn copy_all(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {
+    click(cx, window, "log");
+    press(cx, window, &["secondary-a", "secondary-c"]);
+    let copied = cx.read_from_clipboard().and_then(|copied| copied.text());
+    copied.unwrap_or_default()
+}
+
+fn scroll(cx: &mut TestAppContext, window: AnyWindowHandle, lines: f32) {
+    with_window(cx, window, |window, cx| {
+        window.scroll(
+            "log",
+            ScrollDelta::Pixels(point(px(0.), px(20. * lines))),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn logs_appear_while_the_container_writes_them(cx: &mut TestAppContext) {
+    let server = running();
+    let window = open_logs(cx, &server).await;
+    wait_for_label(cx, window, "log-empty", "The container has not written");
+    server.write_log("shop", "web", "\u{1b}[32mstarted\u{1b}[0m");
+    wait_for_label(cx, window, "log-status", "1 line");
+    server.write_log("shop", "web", "ready");
+    wait_for_label(cx, window, "log-status", "2 lines");
+    assert_eq!(copy_all(cx, window), "started\nready");
+}
+
+#[gpui_kit::test]
+async fn logs_continue_after_the_container_starts_again(cx: &mut TestAppContext) {
+    let server = running();
+    server.write_log("shop", "web", "one");
+    server.close_log("shop", "web");
+    let window = open_logs(cx, &server).await;
+    wait_for_label(cx, window, "log-status", "The container stopped. 1 line");
+    server.write_log("shop", "web", "two");
+    server.put_pod("shop", "web", RUNNING);
+    wait_for_label(cx, window, "log-status", "2 lines");
+}
+
+#[gpui_kit::test]
+async fn says_why_there_are_no_logs(cx: &mut TestAppContext) {
+    let server = FakeCluster::start();
+    server.put_pod("shop", "web", PENDING);
+    let window = open_logs(cx, &server).await;
+    wait_for_label(
+        cx,
+        window,
+        "log-empty",
+        "There are no logs yet. Kubernetes says: container app in pod web is waiting to start",
+    );
+
+    let server = running();
+    server.forbid("/api/v1/namespaces/shop/pods/web/log");
+    let window = open_logs(cx, &server).await;
+    wait_for_label(
+        cx,
+        window,
+        "log-problem",
+        "The logs could not be loaded. Reason: you are not allowed to read the logs",
+    );
+}
+
+#[gpui_kit::test]
+async fn the_text_keeps_still_while_the_user_reads(cx: &mut TestAppContext) {
+    let server = running();
+    for number in 0..300 {
+        server.write_log("shop", "web", &format!("line {number}"));
+    }
+    let window = open_logs(cx, &server).await;
+    wait_for_label(cx, window, "log-status", "300 lines");
+    assert_eq!(label(cx, window, "log-end"), "", "it shows the end");
+
+    scroll(cx, window, 10.);
+    assert_eq!(label(cx, window, "log-end"), "Go to the end");
+    server.write_log("shop", "web", "new");
+    wait_for_label(cx, window, "log-end", "1 new line");
+    assert_eq!(label(cx, window, "log-status"), "300 lines");
+
+    // Scrolling back to the end works as well as the button.
+    scroll(cx, window, -20.);
+    wait_for_label(cx, window, "log-status", "301 lines");
+    assert_eq!(label(cx, window, "log-end"), "");
+
+    // Selected text would move, or be lost.
+    assert!(copy_all(cx, window).ends_with("line 299\nnew"));
+    server.write_log("shop", "web", "newer");
+    wait_for_label(cx, window, "log-end", "1 new line");
+    click(cx, window, "log-end");
+    wait_for_label(cx, window, "log-status", "302 lines");
+    assert_eq!(label(cx, window, "log-end"), "");
+}
+
+#[gpui_kit::test]
+async fn back_and_forward_go_through_the_pages(cx: &mut TestAppContext) {
+    let server = running();
+    server.write_log("shop", "web", "one");
+    let window = open_logs(cx, &server).await;
+    wait_for_label(cx, window, "log-status", "1 line");
+
+    click(cx, window, "go-back");
+    wait_for_label(cx, window, "details-status", "Running");
+    assert_eq!(label(cx, window, "log-status"), "");
+    click(cx, window, "go-forward");
+    assert_eq!(label(cx, window, "log-status"), "1 line", "still there");
+
+    // Also with the focus in the log, which goes away.
+    click(cx, window, "log");
+    press(cx, window, &["secondary-["]);
+    assert_eq!(label(cx, window, "details-status"), "Running");
+    press(cx, window, &["secondary-["]);
+    assert_eq!(label(cx, window, "details-status"), "Running", "the start");
+    press(cx, window, &["secondary-]"]);
+    assert_eq!(label(cx, window, "log-status"), "1 line");
+    click(cx, window, "log");
+    press(cx, window, &["escape"]);
+    assert_eq!(label(cx, window, "details-of"), "", "closed at once");
+}

@@ -103,6 +103,24 @@ impl PodDetails {
     }
 }
 
+impl PodDetails {
+    /// The container whose logs most likely say what is going on: the first
+    /// with a problem, else the setup container that the others wait for.
+    pub fn container_to_read(&self) -> Option<&Container> {
+        let find = |is_right: fn(&Container) -> bool| {
+            self.containers.iter().find(|container| is_right(container))
+        };
+        find(|container| container.status().0 == Health::NeedsAttention)
+            .or_else(|| {
+                find(|container| {
+                    container.role == ContainerRole::Setup
+                        && container.state == ContainerState::Running
+                })
+            })
+            .or_else(|| find(|container| container.role == ContainerRole::Main))
+    }
+}
+
 fn containers(pod: &Pod, status: &PodStatus) -> Vec<Container> {
     let Some(spec) = &pod.spec else {
         return Vec::new();
@@ -252,6 +270,31 @@ mod tests {
 
     fn details(pod: Value) -> PodDetails {
         PodDetails::new(&serde_json::from_value::<Pod>(pod).expect("a valid pod"))
+    }
+
+    #[test]
+    fn the_logs_to_read_are_those_of_the_problem() {
+        let to_read = |setup: Value, main: Value| {
+            let status = |name: &str, state: Value| json!([{ "name": name, "image": "", "imageID": "", "ready": false, "restartCount": 0, "state": state }]);
+            let details = details(json!({
+                "spec": {
+                    "initContainers": [{ "name": "migrate" }],
+                    "containers": [{ "name": "app" }, { "name": "proxy" }],
+                },
+                "status": {
+                    "initContainerStatuses": status("migrate", setup),
+                    "containerStatuses": status("app", main),
+                },
+            }));
+            details.container_to_read().map(|found| found.name.clone())
+        };
+        let running = || json!({ "running": {} });
+        let finished = json!({ "terminated": { "exitCode": 0 } });
+        let failed = json!({ "terminated": { "exitCode": 1 } });
+        let waiting = || json!({ "waiting": { "reason": "PodInitializing" } });
+        assert_eq!(to_read(finished, running()).as_deref(), Some("app"));
+        assert_eq!(to_read(running(), waiting()).as_deref(), Some("migrate"));
+        assert_eq!(to_read(failed, waiting()).as_deref(), Some("migrate"));
     }
 
     #[test]

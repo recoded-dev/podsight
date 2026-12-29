@@ -1,6 +1,7 @@
 //! Follows the pods of a fake cluster through the public API.
 
 mod fake_cluster;
+mod support;
 
 use std::{
     sync::Arc,
@@ -8,48 +9,8 @@ use std::{
 };
 
 use fake_cluster::{CRASHING, FakeCluster, RUNNING};
-use podsight_core::{Backend, Cluster, Contexts, PodList, Watch, WatchState, WatchedList};
-
-fn connect(server: FakeCluster) -> (FakeCluster, Backend, Cluster) {
-    let contexts = Contexts::from_yaml(&format!(
-        r#"
-apiVersion: v1
-kind: Config
-clusters: [{{ name: local, cluster: {{ server: "{}" }} }}]
-contexts: [{{ name: kind-dev, context: {{ cluster: local, user: dev, namespace: shop }} }}]
-users: [{{ name: dev, user: {{}} }}]
-"#,
-        server.url
-    ))
-    .expect("valid kubeconfig");
-    let backend = Backend::new().expect("backend");
-    let cluster = wait(backend.connect(&contexts, "kind-dev")).expect("connected");
-    (server, backend, cluster)
-}
-
-/// Runs a future without Tokio, like GPUI does.
-fn wait<T>(future: impl Future<Output = T>) -> T {
-    struct Unpark(std::thread::Thread);
-    impl std::task::Wake for Unpark {
-        fn wake(self: std::sync::Arc<Self>) {
-            self.0.unpark();
-        }
-    }
-    let waker = std::sync::Arc::new(Unpark(std::thread::current())).into();
-    let mut context = std::task::Context::from_waker(&waker);
-    let mut future = std::pin::pin!(future);
-    let started = Instant::now();
-    loop {
-        if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
-            return value;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "nothing happened"
-        );
-        std::thread::park_timeout(Duration::from_secs(1));
-    }
-}
+use podsight_core::{PodList, Watch, WatchState, WatchedList};
+use support::{connect, wait};
 
 fn wait_until<T>(
     watch: &mut Watch<T>,

@@ -1,7 +1,9 @@
-use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, actions};
+use std::rc::Rc;
+
+use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, actions};
 
 use crate::{
-    cluster_view,
+    cluster_view::{self, GoBack, GoForward},
     workspaces::{self, Close, NewWorkspace},
 };
 
@@ -36,6 +38,10 @@ pub fn init(cx: &mut App) {
             MenuItem::action("New Workspace", NewWorkspace),
             MenuItem::action("Close Tab or Workspace", Close),
         ]),
+        Menu::new("Go").items([
+            MenuItem::action("Back", GoBack),
+            MenuItem::action("Forward", GoForward),
+        ]),
         // macOS adds its own items to a menu with this name.
         Menu::new("Window"),
     ]);
@@ -43,7 +49,16 @@ pub fn init(cx: &mut App) {
 
 /// `secondary` in `keys` is ⌘ on macOS and Ctrl elsewhere.
 pub fn bind(cx: &mut App, keys: &str, action: impl Action) {
-    let binding = KeyBinding::load(keys, Box::new(action), None, false, None, cx);
+    bind_in(cx, None, keys, action);
+}
+
+/// Only where `context` has the focus.
+pub fn bind_in(cx: &mut App, context: Option<&str>, keys: &str, action: impl Action) {
+    let context = context.map(|context| {
+        let context = KeyBindingContextPredicate::parse(context);
+        Rc::new(context.expect("a valid context"))
+    });
+    let binding = KeyBinding::load(keys, Box::new(action), context, false, None, cx);
     cx.bind_keys([binding.expect("a valid shortcut")]);
 }
 

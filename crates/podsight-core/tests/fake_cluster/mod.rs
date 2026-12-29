@@ -40,12 +40,25 @@ struct State {
     namespaces: BTreeMap<String, String>,
     /// By namespace, and the pod they are about.
     events: Vec<(String, String, String)>,
+    /// By namespace and pod.
+    logs: BTreeMap<(String, String), Log>,
+    /// How many lines all logs have. Each is written a tenth of a second after
+    /// the one before it.
+    lines: usize,
     changes: Vec<Change>,
     /// Goes up when the server restarts, which ends all open watches.
     generation: u64,
     is_down: bool,
     forbidden: Vec<String>,
     requests: Vec<String>,
+}
+
+#[derive(Default)]
+struct Log {
+    /// Each starts with the time.
+    lines: Vec<String>,
+    /// The container stopped, so nobody can follow its log anymore.
+    is_closed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -110,6 +123,29 @@ impl FakeCluster {
         });
     }
 
+    /// Lets the container write a line. It starts again if it had stopped.
+    pub fn write_log(&self, namespace: &str, pod: &str, line: &str) {
+        self.shared.change(|state| {
+            let tenths = state.lines;
+            state.lines += 1;
+            let time = format!(
+                "2026-01-01T12:{:02}:{:02}.{}00000000Z",
+                tenths / 600,
+                tenths / 10 % 60,
+                tenths % 10
+            );
+            let log = state.log(namespace, pod);
+            log.is_closed = false;
+            log.lines.push(format!("{time} {line}"));
+        });
+    }
+
+    /// Ends the log, as when the container stops.
+    pub fn close_log(&self, namespace: &str, pod: &str) {
+        self.shared
+            .change(|state| state.log(namespace, pod).is_closed = true);
+    }
+
     /// Breaks all connections and refuses new ones.
     pub fn stop(&self) {
         self.shared.change(|state| {
@@ -151,6 +187,11 @@ impl FakeCluster {
 }
 
 impl State {
+    fn log(&mut self, namespace: &str, pod: &str) -> &mut Log {
+        let key = (namespace.to_owned(), pod.to_owned());
+        self.logs.entry(key).or_default()
+    }
+
     fn put(&mut self, namespace: &str, name: &str, status: &str) {
         if !self.namespaces.contains_key(namespace) {
             let version = self.version + 1;
@@ -235,6 +276,12 @@ impl Shared {
             let body = r#"{"major":"1","minor":"37","gitVersion":"v1.37.0-fake","gitCommit":"","gitTreeState":"","buildDate":"","goVersion":"","compiler":"","platform":""}"#;
             return respond(&mut stream, "200 OK", body);
         }
+        let log_of = resource
+            .and_then(|resource| resource.strip_prefix("pods/"))
+            .and_then(|rest| rest.strip_suffix("/log"));
+        if let (Some(namespace), Some(pod)) = (namespace, log_of) {
+            return self.answer_log(state, stream, namespace, pod, query);
+        }
         let kind = match path {
             "/api/v1/namespaces" => Kind::Namespace,
             "/api/v1/pods" => Kind::Pod,
@@ -302,6 +349,73 @@ impl Shared {
             }
             state = self.lock();
             if state.version == seen && state.generation == generation {
+                state = self.changed.wait(state).expect("no test thread panicked");
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Shared {
+    fn answer_log<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, State>,
+        mut stream: TcpStream,
+        namespace: &str,
+        pod: &str,
+        query: &str,
+    ) -> std::io::Result<()> {
+        let key = (namespace.to_owned(), pod.to_owned());
+        let refusal = match state.pods.get(&key) {
+            None => Some(("404 Not Found", 404, format!("pods {pod} not found"))),
+            Some(object) if object.contains(PENDING) => {
+                let message = format!("container app in pod {pod} is waiting to start");
+                Some(("400 Bad Request", 400, message))
+            }
+            Some(_) => None,
+        };
+        if let Some((status, code, message)) = refusal {
+            drop(state);
+            let body = format!(
+                r#"{{"kind":"Status","apiVersion":"v1","status":"Failure","message":"{message}","reason":"BadRequest","code":{code}}}"#
+            );
+            return respond(&mut stream, status, &body);
+        }
+        let parameter = |name: &str| {
+            let mut pairs = query.split('&').filter_map(|pair| pair.split_once('='));
+            pairs.find_map(|(key, value)| (key == name).then_some(value))
+        };
+        let count = state.log(namespace, pod).lines.len();
+        let mut seen = match parameter("tailLines") {
+            Some(lines) => count.saturating_sub(lines.parse().expect("a number")),
+            None => 0,
+        };
+        // Like Kubernetes, forgets everything smaller than a second.
+        let since = parameter("sinceTime")
+            .map(|time| time.replace("%3A", ":"))
+            .and_then(|time| time.get(..19).map(str::to_owned));
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\n"
+        )?;
+        let generation = state.generation;
+        while state.generation == generation {
+            let log = state.log(namespace, pod);
+            let news = log.lines[seen..].to_vec();
+            seen = log.lines.len();
+            let is_closed = log.is_closed;
+            drop(state);
+            for line in news {
+                if since.as_deref().is_none_or(|since| line.as_str() >= since) {
+                    writeln!(stream, "{line}")?;
+                }
+            }
+            if is_closed {
+                return Ok(());
+            }
+            state = self.lock();
+            let log = state.log(namespace, pod);
+            if log.lines.len() == seen && !log.is_closed && state.generation == generation {
                 state = self.changed.wait(state).expect("no test thread panicked");
             }
         }

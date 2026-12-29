@@ -29,7 +29,7 @@ Finish milestones in order. Each ends in something usable.
 - [x] Events of a pod
 - [x] Explanations for `Pending`, `ImagePullBackOff`, `CrashLoopBackOff`, `OOMKilled` and failing probes
 - [x] Open details in a tab of their own
-- [ ] Streaming logs with container choice, and back and forward between logs and overview
+- [x] Streaming logs with container choice, and back and forward between logs and overview
 - [ ] Search in logs, and previous-container logs
 - [ ] Read-only YAML with highlighting
 

@@ -135,6 +135,16 @@ impl Error {
         matches!(self, Self::Kube(kube::Error::Api(status)) if status.code == code)
     }
 
+    /// The server's own words, if it answered with one of these codes.
+    pub(crate) fn message_of(&self, codes: &[u16]) -> Option<String> {
+        match self {
+            Self::Kube(kube::Error::Api(status)) if codes.contains(&status.code) => {
+                Some(status.message.clone())
+            }
+            _ => None,
+        }
+    }
+
     fn from_login(error: &AuthError) -> Self {
         match error {
             AuthError::AuthExecRun { cmd, out } => Self::LoginCommandFailed {

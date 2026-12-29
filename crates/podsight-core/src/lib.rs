@@ -8,6 +8,7 @@ mod details;
 mod error;
 mod events;
 mod explain;
+mod logs;
 mod pods;
 mod shell_path;
 mod watch;
@@ -19,5 +20,6 @@ pub use details::{Container, ContainerRole, ContainerState, Exit, PodCondition, 
 pub use error::{Error, Result};
 pub use events::{PodEvent, newest_first};
 pub use explain::{Explanation, LogsHint, explain};
+pub use logs::{LogLines, LogNews, LogState, LogStream};
 pub use pods::{Health, PodRow};
 pub use watch::{PodList, PodWatch, Watch, WatchState, WatchedList};

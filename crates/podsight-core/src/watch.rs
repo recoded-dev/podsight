@@ -24,12 +24,12 @@ use crate::{Error, PodDetails, PodEvent, PodRow};
 const WATCH_SECONDS: u32 = 30;
 /// The least time between two updates, so that a busy cluster causes at most
 /// ten redraws a second.
-const PACE: Duration = Duration::from_millis(100);
+pub(crate) const PACE: Duration = Duration::from_millis(100);
 /// How long to wait before each new attempt. The last one repeats.
-const RETRY_SECONDS: [u64; 4] = [1, 2, 5, 10];
+pub(crate) const RETRY_SECONDS: [u64; 4] = [1, 2, 5, 10];
 /// A restarting cluster can refuse everyone for a moment. A refusal is final
 /// after this many attempts in a row.
-const REFUSALS: usize = 5;
+pub(crate) const REFUSALS: usize = 5;
 
 /// The resources of one kind at one moment, sorted by namespace and name.
 #[derive(Clone, Debug, PartialEq)]

@@ -1,15 +1,16 @@
 use std::{rc::Rc, sync::Arc, time::SystemTime};
 
 use gpui_kit::{
-    App, Context, Div, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Render,
-    Role, ScrollHandle, SharedString, Styled, Task, Window,
-    base::TestSupportExt,
+    App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    ParentElement, Render, Role, ScrollHandle, SharedString, Styled, Task, Window,
+    base::{History, TestSupportExt},
     component::{
-        ActiveTheme, Icon, IconName, Sizable, StyledExt,
+        ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
         alert::Alert,
         button::{Button, ButtonVariants},
         label::Label,
         scroll::ScrollableElement,
+        tab::{Tab, TabBar},
         tag::Tag,
     },
     div,
@@ -24,9 +25,27 @@ use podsight_core::{
 use crate::{
     event_row::event_row,
     explanation_box::explanation_box,
+    log_view::LogView,
     status::status_label,
     text::{LINE_HEIGHT, line_icon, text},
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Overview,
+    Logs,
+}
+
+impl Page {
+    const ALL: [Self; 2] = [Self::Overview, Self::Logs];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::Logs => "Logs",
+        }
+    }
+}
 
 /// Everything about one pod.
 pub struct PodView {
@@ -40,6 +59,10 @@ pub struct PodView {
     state: WatchState,
     /// Missing until it is known which pod has this name.
     events: Option<Events>,
+    /// Every page that was opened, with the one on screen as the current one.
+    history: History<Page>,
+    /// Loaded when the user first opens them. They stay current after that.
+    logs: Option<Entity<LogView>>,
     scroll: ScrollHandle,
     focus: FocusHandle,
     /// A tab has its own button to close it.
@@ -67,8 +90,11 @@ impl PodView {
         backend: &Rc<Backend>,
         cluster: &Cluster,
         pod: &PodRow,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut history = History::new();
+        history.push(Page::Overview);
         let mut pods = backend.watch_pod(cluster, &pod.namespace, &pod.name);
         Self {
             backend: backend.clone(),
@@ -79,20 +105,34 @@ impl PodView {
             is_deleted: false,
             state: WatchState::Loading,
             events: None,
+            history,
+            logs: None,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             is_tab: false,
-            _watching: cx.spawn(async move |this, cx| {
+            _watching: cx.spawn_in(window, async move |this, cx| {
                 while let Some(list) = pods.next().await {
-                    let update = this.update(cx, |this, cx| {
+                    let update = this.update_in(cx, |this, window, cx| {
                         // While loading, an empty list says nothing yet.
                         this.is_deleted = match list.state {
                             WatchState::Live => list.items.is_empty(),
                             _ => this.is_deleted && list.items.is_empty(),
                         };
+                        let was_live = this.state == WatchState::Live;
                         this.state = list.state;
+                        // After a sleep of the computer, a dead connection
+                        // looks the same as a container that writes nothing.
+                        if let Some(logs) = &this.logs
+                            && !was_live
+                            && this.state == WatchState::Live
+                        {
+                            logs.read(cx).resume();
+                        }
                         if let Some(details) = list.items.into_iter().next() {
                             this.watch_events(&details.uid, cx);
+                            if let Some(logs) = &this.logs {
+                                logs.update(cx, |logs, cx| logs.set_pod(&details, window, cx));
+                            }
                             this.details = Some(details);
                         }
                         cx.notify();
@@ -132,6 +172,69 @@ impl PodView {
             && details.is_some_and(|details| details.row.needs_attention(SystemTime::now()))
     }
 
+    fn page(&self) -> Page {
+        self.history.current().copied().unwrap_or(Page::Overview)
+    }
+
+    /// Opens a page as the next step in the history.
+    fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page() != page {
+            self.history.push(page);
+            self.show_page(window, cx);
+        }
+    }
+
+    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history.back().is_some() {
+            self.show_page(window, cx);
+        }
+    }
+
+    pub fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history.forward().is_some() {
+            self.show_page(window, cx);
+        }
+    }
+
+    fn show_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page() == Page::Logs && self.logs.is_none() {
+            let logs = cx.new(|cx| {
+                let mut logs = LogView::new(&self.backend, &self.cluster, window, cx);
+                if let Some(details) = &self.details {
+                    logs.set_pod(details, window, cx);
+                }
+                logs
+            });
+            self.logs = Some(logs);
+        }
+        // What had the focus may be gone, and then shortcuts stop working.
+        if self.focus.contains_focused(window, cx) {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn page_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let page = self.page();
+        TabBar::new("pages")
+            .underline()
+            .flex_shrink_0()
+            .px_3()
+            .children(Page::ALL.map(|page| {
+                Tab::new().aria_label(page.name()).child(
+                    div()
+                        .id(page.name())
+                        .test_support()
+                        .aria_label(page.name())
+                        .child(page.name()),
+                )
+            }))
+            .selected_index(Page::ALL.iter().position(|it| *it == page).unwrap_or(0))
+            .on_click(cx.listener(|this, place: &usize, window, cx| {
+                this.open(Page::ALL[*place], window, cx);
+            }))
+    }
+
     fn watch_events(&mut self, uid: &str, cx: &Context<Self>) {
         if self.events.as_ref().is_some_and(|events| events.uid == uid) {
             return;
@@ -168,9 +271,38 @@ impl PodView {
             .flex_shrink_0()
             .gap_2()
             .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .pt_2()
+            .pb_1()
+            .child(
+                div()
+                    .h_flex()
+                    .flex_shrink_0()
+                    .self_start()
+                    .child(
+                        Button::new("go-back")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ArrowLeft)
+                            .accessibility_label("Back")
+                            .tooltip("Back")
+                            .disabled(!self.history.can_back())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.go_back(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("go-forward")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ArrowRight)
+                            .accessibility_label("Forward")
+                            .tooltip("Forward")
+                            .disabled(!self.history.can_forward())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.go_forward(window, cx);
+                            })),
+                    ),
+            )
             .child(
                 div()
                     .v_flex()
@@ -262,6 +394,32 @@ impl PodView {
                         .text_color(cx.theme().foreground),
                 ),
         )
+    }
+
+    fn overview_page(&self, is_loading: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .id("overview")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .vertical_scrollbar(&self.scroll)
+            .child(
+                div()
+                    .v_flex()
+                    .gap_4()
+                    .p_3()
+                    .line_height(LINE_HEIGHT)
+                    .children(self.notice(cx))
+                    .when(is_loading, |content| {
+                        let color = cx.theme().muted_foreground;
+                        content.child(div().text_color(color).child("Loading…"))
+                    })
+                    .children(
+                        self.details
+                            .as_ref()
+                            .map(|details| self.overview(details, cx)),
+                    ),
+            )
     }
 
     fn overview(&self, details: &PodDetails, cx: &App) -> impl IntoElement + use<> {
@@ -480,37 +638,24 @@ impl Focusable for PodView {
 impl Render for PodView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_loading = self.details.is_none() && self.state == WatchState::Loading;
+        let logs = self.logs.clone().filter(|_| self.page() == Page::Logs);
+        let page = match logs {
+            Some(logs) => div()
+                .v_flex()
+                .children(
+                    self.notice(cx)
+                        .map(|notice| div().flex_shrink_0().px_3().pt_3().child(notice)),
+                )
+                .child(div().flex_1().min_h_0().child(logs)),
+            None => div().child(self.overview_page(is_loading, cx)),
+        };
         div()
             .id("details")
             .track_focus(&self.focus)
             .v_flex()
             .size_full()
             .child(self.header(cx))
-            .child(
-                div()
-                    .id("overview")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .vertical_scrollbar(&self.scroll)
-                    .child(
-                        div()
-                            .v_flex()
-                            .gap_4()
-                            .p_3()
-                            .line_height(LINE_HEIGHT)
-                            .children(self.notice(cx))
-                            .when(is_loading, |content| {
-                                let color = cx.theme().muted_foreground;
-                                content.child(div().text_color(color).child("Loading…"))
-                            })
-                            .children(
-                                self.details
-                                    .as_ref()
-                                    .map(|details| self.overview(details, cx)),
-                            ),
-                    ),
-            )
+            .child(self.page_bar(cx))
+            .child(page.flex_1().min_h_0())
     }
 }

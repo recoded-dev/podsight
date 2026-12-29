@@ -28,12 +28,23 @@ use gpui_kit::{
 use podsight_core::{Backend, Cluster, PodList, PodRow, WatchState};
 
 use crate::{
+    menu::bind_in,
     namespace_list::{NamespaceList, Namespaces, NamespacesChosen},
     pod_table::{Clicked, Grouping, PodTable, Sorted},
     pod_view::{PodView, PodViewEvent},
 };
 
-actions!(podsight, [OpenDetails, CloseDetails, NextTab, PreviousTab]);
+actions!(
+    podsight,
+    [
+        OpenDetails,
+        CloseDetails,
+        GoBack,
+        GoForward,
+        NextTab,
+        PreviousTab
+    ]
+);
 
 const KEY_CONTEXT: &str = "Cluster";
 
@@ -47,6 +58,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-tab", NextTab, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(KEY_CONTEXT)),
     ]);
+    // Text fields use the same keys to indent, which makes no sense here.
+    for context in [KEY_CONTEXT, "Cluster > Input"] {
+        bind_in(cx, Some(context), "secondary-[", GoBack);
+        bind_in(cx, Some(context), "secondary-]", GoForward);
+    }
 }
 
 /// Ages and health depend on the time, not only on what the cluster sends.
@@ -424,7 +440,7 @@ impl ClusterView {
     }
 
     fn details_of(&self, pod: &PodRow, window: &mut Window, cx: &mut Context<Self>) -> Details {
-        let view = cx.new(|cx| PodView::new(&self.backend, &self.cluster, pod, cx));
+        let view = cx.new(|cx| PodView::new(&self.backend, &self.cluster, pod, window, cx));
         Details {
             _subscriptions: [
                 cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
@@ -476,6 +492,15 @@ impl ClusterView {
         }
         self.focus_handle(cx).focus(window, cx);
         cx.notify();
+    }
+
+    /// The details that the user looks at, in a tab or next to the list.
+    fn visible_details(&self) -> Option<&Entity<PodView>> {
+        let details = match self.front {
+            Some(place) => self.tabs.get(place),
+            None => self.details.as_ref(),
+        };
+        details.map(|details| &details.view)
     }
 
     /// Goes around, with the list of pods as the first one.
@@ -895,6 +920,17 @@ impl Render for ClusterView {
                     this.close(window, cx);
                 } else {
                     cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &GoBack, window, cx| {
+                if let Some(view) = this.visible_details() {
+                    view.clone().update(cx, |view, cx| view.go_back(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &GoForward, window, cx| {
+                if let Some(view) = this.visible_details() {
+                    view.clone()
+                        .update(cx, |view, cx| view.go_forward(window, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(1, window, cx)))

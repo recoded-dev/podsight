@@ -17,7 +17,8 @@ use tokio::{
 use kube::Client;
 
 use crate::{
-    Contexts, Error, PodDetails, PodEvent, PodWatch, Result, Watch, shell_path::ShellPath, watch,
+    Contexts, Error, LogStream, PodDetails, PodEvent, PodWatch, Result, Watch, logs,
+    shell_path::ShellPath, watch,
 };
 
 /// How long each step of a connection may take.
@@ -150,6 +151,25 @@ impl Backend {
             client,
             namespace,
             uid,
+            self.list_limit(cluster),
+        )
+    }
+
+    /// Follows what a container writes, starting with the newest lines.
+    pub fn follow_logs(
+        &self,
+        cluster: &Cluster,
+        namespace: &str,
+        pod: &str,
+        container: &str,
+    ) -> LogStream {
+        let client = cluster.client.clone();
+        logs::follow(
+            &self.runtime,
+            client,
+            namespace,
+            pod,
+            container,
             self.list_limit(cluster),
         )
     }

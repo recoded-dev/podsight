@@ -4,6 +4,7 @@ mod cluster_picker;
 mod cluster_view;
 mod event_row;
 mod explanation_box;
+mod log_view;
 mod menu;
 mod namespace_list;
 mod pod_table;
