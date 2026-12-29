@@ -339,3 +339,53 @@ async fn a_double_click_on_a_divider_fits_the_column(cx: &mut TestAppContext) {
     assert!(name > namespace * 1.5, "{name} for a long text");
     assert!(name < px(500.), "{name} is more than the text needs");
 }
+
+#[gpui_kit::test]
+async fn a_click_on_a_header_sorts_within_the_groups(cx: &mut TestAppContext) {
+    let restarted = |count| {
+        RUNNING.replacen(
+        '{',
+        &format!(
+            r#"{{"containerStatuses":[{{"name":"app","image":"","imageID":"","ready":true,"restartCount":{count},"state":{{"running":{{"startedAt":"2026-01-01T00:00:00Z"}}}}}}],"#
+        ),
+        1,
+    )
+    };
+    let server = FakeCluster::start();
+    server.put_pod("shop", "a", &restarted(9));
+    server.put_pod("shop", "b", &restarted(10));
+    server.put_pod("blog", "c", &restarted(0));
+    server.put_pod("shop", "z", CRASHING);
+    let window = open_cluster(cx, &server).await;
+    let usual = ["Needs attention, 1", "z", "Healthy, 3", "c", "a", "b"];
+    assert_eq!(rows(cx, window), usual);
+    press(cx, window, &["down", "down", "down"]);
+    assert_eq!(selected(cx, window).as_deref(), Some("a"));
+
+    let mut sort = |column: usize| {
+        click(cx, window, ("col-header", column));
+        cx.run_until_parked();
+        assert_eq!(selected(cx, window).as_deref(), Some("a"));
+        let rows = rows(cx, window);
+        assert_eq!(rows[..3], usual[..3], "the groups stay in place");
+        rows[3..].join(" ")
+    };
+    let (name, restarts) = (0, 3);
+    assert_eq!(sort(name), "a b c");
+    assert_eq!(sort(name), "c b a");
+    assert_eq!(sort(name), "c a b", "the usual order is back");
+    assert_eq!(sort(name), "a b c");
+    assert_eq!(sort(restarts), "b a c", "the most restarts come first");
+    assert_eq!(sort(restarts), "c a b");
+
+    // The icon next to the title does the same.
+    click(cx, window, ("icon-sort", 0_usize));
+    cx.run_until_parked();
+    assert_eq!(rows(cx, window)[3..], ["a", "b", "c"]);
+    // New pods end up in the right place, and headings are still skipped.
+    server.put_pod("shop", "aa", &restarted(0));
+    wait_for_label(cx, window, "pod-count", "5");
+    assert_eq!(rows(cx, window)[3..], ["a", "aa", "b", "c"]);
+    press(cx, window, &["up"]);
+    assert_eq!(selected(cx, window).as_deref(), Some("z"));
+}

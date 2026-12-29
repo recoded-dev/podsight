@@ -26,7 +26,7 @@ use podsight_core::{Backend, Cluster, PodList, WatchState};
 
 use crate::{
     namespace_list::NamespaceList,
-    pod_table::{Grouping, PodTable},
+    pod_table::{Grouping, PodTable, Sorted},
 };
 
 /// Ages and health depend on the time, not only on what the cluster sends.
@@ -54,7 +54,7 @@ pub struct ClusterView {
     _watching: Task<()>,
     _watching_namespaces: Task<()>,
     _ticking: Task<()>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 pub enum ClusterEvent {
@@ -114,7 +114,7 @@ impl ClusterView {
                     this.update_table(cx, |table| table.set_filter(text));
                 }
             }),
-            cx.subscribe(&table, |this, table, event, cx| match event {
+            cx.subscribe(&table, |this, table, event: &TableEvent, cx| match event {
                 TableEvent::ColumnWidthsChanged(widths) => {
                     this.has_resized_columns = true;
                     table.update(cx, |table, _| {
@@ -123,6 +123,9 @@ impl ClusterView {
                 }
                 TableEvent::SelectRow(row) => this.skip_heading(*row, cx),
                 _ => {}
+            }),
+            cx.subscribe(&table, |this, _, _: &Sorted, cx| {
+                this.update_table(cx, |_| {});
             }),
             cx.observe_window_bounds(window, |this, _, cx| {
                 let is_held = this.table.read(cx).delegate().widths.is_some();

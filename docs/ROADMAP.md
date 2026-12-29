@@ -15,6 +15,7 @@ Finish milestones in order. Each ends in something usable.
 - [x] Pod list in a virtualized table: name, namespace, status, restarts, age, node
 - [x] Live updates through a watcher
 - [x] Group pods by health, namespace or node, and filter them by name
+- [x] Sort by any column, within the groups
 - [x] Namespace switcher that also works when listing namespaces is forbidden
 - [x] Context always visible, and the namespace wherever it applies
 - [x] Start page to choose a cluster, and the way back to it
@@ -39,6 +40,7 @@ Finish milestones in order. Each ends in something usable.
 - [ ] Custom resources through API discovery
 - [ ] Links between related resources
 - [ ] Command palette and keyboard navigation
+- [ ] Hide columns, and remember that together with their widths, the order and Group by
 
 **Done when:** a custom resource with no PodSight-specific code can be listed and inspected.
 

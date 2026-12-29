@@ -1,12 +1,12 @@
-use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
+use std::{cmp::Ordering, collections::BTreeMap, sync::Arc, time::SystemTime};
 
 use gpui_kit::{
-    AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, Pixels, Rems,
-    SharedString, Stateful, Styled, Window,
+    AnyElement, App, Context, Div, EventEmitter, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Rems, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
     base::SelectionKey,
     component::{
         ActiveTheme, Icon, IconName, StyledExt,
-        table::{Column, TableDelegate, TableState},
+        table::{Column, ColumnSort, TableDelegate, TableState},
     },
     div, px, rems,
 };
@@ -19,6 +19,8 @@ const RESTARTS: usize = 3;
 const AGE: usize = 4;
 const NODE: usize = 5;
 
+/// The table's own icon that shows the order, with the space around it.
+const SORT_ICON: Rems = Rems(1.);
 const STATUS_ICON: Rems = Rems(0.875);
 const STATUS_GAP: Rems = Rems(0.5);
 
@@ -58,6 +60,52 @@ impl Grouping {
     }
 }
 
+/// A column to sort by, and the direction.
+type Sort = (usize, ColumnSort);
+
+/// The order when a column is sorted for the first time.
+fn first_direction(column: usize) -> ColumnSort {
+    match column {
+        // The most restarts are what someone looks for.
+        RESTARTS => ColumnSort::Descending,
+        _ => ColumnSort::Ascending,
+    }
+}
+
+/// A click on a column sorts by it, the next one turns the order around, and
+/// the third brings back the usual order.
+fn next_sort(current: Option<Sort>, column: usize) -> Option<Sort> {
+    let first = first_direction(column);
+    match current {
+        Some((sorted, direction)) if sorted == column => {
+            let other = match first {
+                ColumnSort::Ascending => ColumnSort::Descending,
+                _ => ColumnSort::Ascending,
+            };
+            (direction == first).then_some((column, other))
+        }
+        _ => Some((column, first)),
+    }
+}
+
+/// Compares what a column stands for, so not the text in it: 9 restarts are
+/// fewer than 10, and 2 days are more than 3 hours.
+fn compare(a: &PodRow, b: &PodRow, (column, direction): Sort) -> Ordering {
+    let ascending = match column {
+        NAME => a.name.cmp(&b.name),
+        NAMESPACE => a.namespace.cmp(&b.namespace),
+        STATUS => a.status.cmp(&b.status),
+        RESTARTS => a.restarts.cmp(&b.restarts),
+        // The youngest pod was created last.
+        AGE => b.created.cmp(&a.created),
+        _ => a.node.cmp(&b.node),
+    };
+    match direction {
+        ColumnSort::Descending => ascending.reverse(),
+        _ => ascending,
+    }
+}
+
 /// gpui-kit's table has no groups, so a heading is a row of its own.
 #[derive(Debug, PartialEq)]
 enum Row {
@@ -65,13 +113,26 @@ enum Row {
     Pod(Arc<PodRow>),
 }
 
-/// Filters pods by name and puts them in groups. Within a group they keep
-/// their order.
-fn arrange(pods: &[Arc<PodRow>], grouping: Grouping, filter: &str, now: SystemTime) -> Vec<Row> {
+/// Filters pods by name and puts them in groups. The order only counts within
+/// a group, so problems stay on top. Equal pods keep the order they had.
+fn arrange(
+    pods: &[Arc<PodRow>],
+    grouping: Grouping,
+    sort: Option<Sort>,
+    filter: &str,
+    now: SystemTime,
+) -> Vec<Row> {
     // Kubernetes only allows lowercase names.
     let filter = filter.trim().to_lowercase();
+    let mut shown: Vec<_> = pods
+        .iter()
+        .filter(|pod| pod.name.contains(&filter))
+        .collect();
+    if let Some(sort) = sort {
+        shown.sort_by(|a, b| compare(a, b, sort));
+    }
     let mut groups = BTreeMap::<_, Vec<_>>::new();
-    for pod in pods.iter().filter(|pod| pod.name.contains(&filter)) {
+    for pod in shown {
         let group = groups.entry(grouping.group(pod, now)).or_default();
         group.push(Row::Pod(pod.clone()));
     }
@@ -88,12 +149,18 @@ fn arrange(pods: &[Arc<PodRow>], grouping: Grouping, filter: &str, now: SystemTi
     rows
 }
 
+/// The user sorted the table, so it needs a [`TableState::refresh`].
+pub struct Sorted;
+
+impl EventEmitter<Sorted> for TableState<PodTable> {}
+
 /// The rows and columns of the pod table.
 pub struct PodTable {
     pods: Vec<Arc<PodRow>>,
     /// The pods as shown: filtered, and grouped under headings.
     rows: Vec<Row>,
     grouping: Grouping,
+    sort: Option<Sort>,
     filter: SharedString,
     /// The moment that ages and health are shown for.
     now: SystemTime,
@@ -111,6 +178,7 @@ impl PodTable {
             pods: Vec::new(),
             rows: Vec::new(),
             grouping: Grouping::Health,
+            sort: None,
             filter: SharedString::default(),
             now: SystemTime::now(),
             is_loading: true,
@@ -139,7 +207,7 @@ impl PodTable {
     /// Sorts the pods into groups again, for the current time.
     pub fn arrange(&mut self) {
         self.now = SystemTime::now();
-        self.rows = arrange(&self.pods, self.grouping, &self.filter, self.now);
+        self.rows = arrange(&self.pods, self.grouping, self.sort, &self.filter, self.now);
     }
 
     pub fn grouping(&self) -> Grouping {
@@ -169,6 +237,12 @@ impl PodTable {
         }
     }
 
+    fn sort_by(&mut self, column: usize, cx: &mut Context<TableState<Self>>) {
+        self.sort = next_sort(self.sort, column);
+        self.arrange();
+        cx.emit(Sorted);
+    }
+
     fn text(&self, pod: &PodRow, column: usize) -> SharedString {
         match column {
             NAME => pod.name.clone().into(),
@@ -193,18 +267,18 @@ impl TableDelegate for PodTable {
 
     fn column(&self, index: usize, _: &App) -> Column {
         let column = match index {
-            NAME => Column::new("name", "Name").width(px(200.)),
+            NAME => Column::new("name", "Name").width(px(180.)),
             NAMESPACE => Column::new("namespace", "Namespace").width(px(140.)),
-            STATUS => Column::new("status", "Status").width(px(180.)),
+            STATUS => Column::new("status", "Status").width(px(170.)),
             RESTARTS => Column::new("restarts", "Restarts")
-                .width(px(90.))
+                .width(px(100.))
                 .text_right(),
             AGE => Column::new("age", "Age").width(px(70.)).text_right(),
-            _ => Column::new("node", "Node").width(px(180.)),
+            _ => Column::new("node", "Node").width(px(160.)),
         };
         // While the name fills the space, it needs a width to stop at.
         let least = if index == NAME && self.widths.is_none() {
-            px(200.)
+            px(180.)
         } else {
             px(50.)
         };
@@ -214,10 +288,26 @@ impl TableDelegate for PodTable {
             None => column,
         }
         .min_width(least)
+        .sort(match self.sort {
+            Some((sorted, direction)) if sorted == index => direction,
+            _ => ColumnSort::Default,
+        })
     }
 
     fn fill_column(&self, index: usize, _: &App) -> bool {
         index == NAME && self.widths.is_none()
+    }
+
+    /// Called for a click on the icon. The table suggests a direction, but
+    /// always starts with the last name or the oldest pod.
+    fn perform_sort(
+        &mut self,
+        index: usize,
+        _: ColumnSort,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) {
+        self.sort_by(index, cx);
     }
 
     fn fit_column(
@@ -249,7 +339,8 @@ impl TableDelegate for PodTable {
         } else {
             rems(0.)
         };
-        Some((widest + icon.to_pixels(rem)).max(text_width(title, window, cx)))
+        let title = text_width(title, window, cx) + SORT_ICON.to_pixels(rem);
+        Some((widest + icon.to_pixels(rem)).max(title))
     }
 
     fn render_th(
@@ -260,8 +351,14 @@ impl TableDelegate for PodTable {
     ) -> impl IntoElement {
         // The dark theme's own colour for table heads is too hard to read.
         div()
+            .id(("sort", index))
             .w_full()
+            .truncate()
             .text_color(cx.theme().muted_foreground)
+            // The icon is small, so the title works too.
+            .on_click(cx.listener(move |table, _, _, cx| {
+                table.delegate_mut().sort_by(index, cx);
+            }))
             .child(self.column(index, cx).name)
     }
 

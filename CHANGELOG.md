@@ -10,6 +10,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com) and [Semanti
 - Open several workspaces next to each other, each with its own cluster and namespace. The ones in the background stay current and show how many pods need attention. ⌘T opens one, ⌘W closes it and ⌘1 to ⌘9 switch between them (Ctrl on Windows and Linux).
 - See a cluster's pods, updated live, with the same status words as `kubectl`. Pods that need attention come first: failing ones, and ones that take more than a minute to start or stop.
 - Group pods by health, namespace or node, and filter them by name.
+- Click a column's title to sort the pods, and again to turn the order around. Groups stay in place, so problems stay on top.
 - Switch between namespaces next to the other pod filters. If you are not allowed to list them, type the name.
 - When the connection is lost, the last known pods stay visible and are marked as possibly out of date. PodSight reconnects by itself.
 - Cancel a connection attempt. PodSight also gives up by itself, and says why, when a cluster doesn't answer within 15 seconds or signing in takes longer than 2 minutes.
