@@ -1,8 +1,9 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use gpui_kit::{
-    Action, App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Render,
-    Role, SharedString, Styled, Subscription, Window, actions,
+    Action, App, AppContext, Context, Entity, FocusHandle, IntoElement, ModifiersChangedEvent,
+    ParentElement, Render, Role, SharedString, Styled, Subscription, Task, Window, actions,
+    base::TestSupportExt,
     component::{
         ActiveTheme, Icon, IconName, Placement, Selectable, StyledExt, TitleBar,
         badge::Badge,
@@ -27,7 +28,7 @@ struct ShowWorkspace(usize);
 pub fn bind_keys(cx: &mut App) {
     bind(cx, "secondary-t", NewWorkspace);
     bind(cx, "secondary-w", Close);
-    for number in 1..=9 {
+    for number in 1..=NUMBERED {
         bind(
             cx,
             &format!("secondary-{number}"),
@@ -35,6 +36,13 @@ pub fn bind_keys(cx: &mut App) {
         );
     }
 }
+
+/// How many workspaces have a shortcut.
+const NUMBERED: usize = 9;
+
+/// How long ⌘ is held before the numbers appear. Without a delay, they would
+/// flash with every other shortcut.
+const HOLD: Duration = Duration::from_millis(300);
 
 /// The whole window: a strip with the open workspaces, and the one in front.
 /// The others keep their connection, so they stay current.
@@ -45,6 +53,11 @@ pub struct Workspaces {
     open: Vec<OpenWorkspace>,
     current: usize,
     next_id: usize,
+    /// Shows which number brings each workspace to the front.
+    are_numbers_shown: bool,
+    /// Runs while ⌘ is held, or Ctrl on Windows and Linux.
+    holding: Option<Task<()>>,
+    _activated: Subscription,
     /// Shortcuts only work while something in the window has the focus. This
     /// gets it when the user clicks next to everything else.
     focus: FocusHandle,
@@ -70,6 +83,11 @@ impl Workspaces {
             open: Vec::new(),
             current: 0,
             next_id: 0,
+            are_numbers_shown: false,
+            holding: None,
+            // After switching to another app with ⌘Tab, nobody tells this one
+            // that the key is up again.
+            _activated: cx.observe_window_activation(window, |this, _, cx| this.hold(false, cx)),
             focus: cx.focus_handle(),
         };
         this.add(window, cx);
@@ -121,6 +139,26 @@ impl Workspaces {
             self.current
         };
         self.show(current.min(self.open.len() - 1), window, cx);
+    }
+
+    /// Shows the numbers when the key for shortcuts is held for a moment.
+    fn hold(&mut self, is_held: bool, cx: &mut Context<Self>) {
+        if !is_held {
+            self.holding = None;
+            if self.are_numbers_shown {
+                self.are_numbers_shown = false;
+                cx.notify();
+            }
+        } else if self.holding.is_none() {
+            self.holding = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(HOLD).await;
+                this.update(cx, |this, cx| {
+                    this.are_numbers_shown = true;
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
     }
 
     fn update_title(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -233,7 +271,32 @@ impl Workspaces {
         let this = cx.weak_entity();
         div()
             .id(("workspace-tile", id))
+            .relative()
             .child(tile)
+            .when(self.are_numbers_shown && place < NUMBERED, |tile| {
+                // In a corner, so the name of the cluster stays readable. The
+                // other one has the number of problems.
+                tile.child(
+                    div()
+                        .id(("workspace-number", id))
+                        .test_support()
+                        .aria_label((place + 1).to_string())
+                        .absolute()
+                        .bottom(rems(-0.375))
+                        .right(rems(-0.375))
+                        .h_flex()
+                        .justify_center()
+                        .size_4()
+                        .rounded(cx.theme().radius)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().background)
+                        .text_color(cx.theme().foreground)
+                        .text_xs()
+                        .line_height(rems(0.75))
+                        .child((place + 1).to_string()),
+                )
+            })
             .context_menu(move |menu, _, _| {
                 let this = this.clone();
                 menu.item(
@@ -249,6 +312,11 @@ impl Render for Workspaces {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .track_focus(&self.focus)
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                let keys = event.modifiers;
+                let is_held = keys.secondary(cx) && keys.number_of_modifiers() == 1;
+                this.hold(is_held, cx);
+            }))
             .on_action(cx.listener(|this, _: &NewWorkspace, window, cx| this.add(window, cx)))
             .on_action(cx.listener(|this, _: &Close, window, cx| {
                 // A tab inside the workspace goes first, wherever the focus is.

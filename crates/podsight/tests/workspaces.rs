@@ -2,7 +2,12 @@
 
 mod support;
 
-use gpui_kit::{AnyWindowHandle, TestAppContext, test::TestWindowExt};
+use std::time::Duration;
+
+use gpui_kit::{
+    AnyWindowHandle, Modifiers, TestAppContext,
+    test::{TestEventExt, TestWindowExt},
+};
 use support::{
     click, contexts,
     fake_cluster::{CRASHING, FakeCluster, RUNNING},
@@ -127,4 +132,53 @@ async fn connecting_in_the_background_does_not_take_the_focus(cx: &mut TestAppCo
     with_window(cx, window, |window, cx| window.input("nothing", cx));
     cx.run_until_parked();
     assert!(!is_shown(cx, window, "context-kind-dev"));
+}
+
+/// The numbers on the two workspaces, some time after the keys changed.
+fn numbers(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    keys: Modifiers,
+    milliseconds: u64,
+) -> [String; 2] {
+    with_window(cx, window, |window, cx| window.change_modifiers(keys, cx));
+    cx.executor()
+        .advance_clock(Duration::from_millis(milliseconds));
+    cx.run_until_parked();
+    [0_usize, 1].map(|id| label(cx, window, ("workspace-number", id)))
+}
+
+#[gpui_kit::test]
+async fn holding_the_key_for_shortcuts_shows_numbers(cx: &mut TestAppContext) {
+    let (dev, staging) = (FakeCluster::start(), FakeCluster::start());
+    let window = open_two(cx, &dev, &staging).await;
+    let held = cx.update(|cx| Modifiers::secondary_key(cx));
+    let with_shift = Modifiers {
+        shift: true,
+        ..held
+    };
+    let none = Modifiers::default();
+
+    assert_eq!(numbers(cx, window, held, 100), ["", ""], "too short");
+    assert_eq!(numbers(cx, window, none, 1000), ["", ""]);
+    assert_eq!(numbers(cx, window, held, 1000), ["1", "2"]);
+    assert_eq!(numbers(cx, window, with_shift, 0), ["", ""]);
+    assert_eq!(numbers(cx, window, held, 1000), ["1", "2"]);
+
+    press(cx, window, &["secondary-1"]);
+    assert_eq!(cluster(cx, window), "kind-dev");
+    assert_eq!(numbers(cx, window, none, 0), ["", ""]);
+}
+
+#[gpui_kit::test]
+async fn numbers_go_away_when_another_app_comes_to_the_front(cx: &mut TestAppContext) {
+    let (dev, staging) = (FakeCluster::start(), FakeCluster::start());
+    let window = open_two(cx, &dev, &staging).await;
+    with_window(cx, window, |window, _| window.activate_window());
+    cx.run_until_parked();
+    let held = cx.update(|cx| Modifiers::secondary_key(cx));
+    assert_eq!(numbers(cx, window, held, 1000), ["1", "2"]);
+    gpui_kit::VisualTestContext::from_window(window, cx).deactivate_window();
+    cx.run_until_parked();
+    assert_eq!(label(cx, window, ("workspace-number", 0_usize)), "");
 }

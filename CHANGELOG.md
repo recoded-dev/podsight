@@ -7,7 +7,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com) and [Semanti
 ### Added
 
 - Choose a context from your kubeconfig on the start page. "Switch cluster" in the sidebar brings you back there.
-- Open several workspaces next to each other, each with its own cluster and namespace. The ones in the background stay current and show how many pods need attention. ⌘T opens one, ⌘W closes it when it has no open tab in front, and ⌘1 to ⌘9 switch between them (Ctrl on Windows and Linux).
+- Open several workspaces next to each other, each with its own cluster and namespace. The ones in the background stay current and show how many pods need attention. ⌘T opens one, ⌘W closes it when it has no open tab in front, and ⌘1 to ⌘9 switch between them (Ctrl on Windows and Linux). Hold ⌘ to see the numbers.
 - See a cluster's pods, updated live, with the same status words as `kubectl`. Pods that need attention come first: failing ones, and ones that take more than a minute to start or stop.
 - Click a pod, or press Enter on it, to see its containers, conditions and events next to the list, updated live. The arrow keys then move through the pods, and Escape closes the details.
 - Read the logs of a pod in its details, live. PodSight loads the last 1,000 lines and keeps at most 10,000, only in memory. The text keeps still while you scroll up, select something or search.
