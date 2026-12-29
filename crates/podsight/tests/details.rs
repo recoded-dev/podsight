@@ -183,6 +183,13 @@ async fn a_pod_never_has_two_tabs(cx: &mut TestAppContext) {
     assert_eq!(label(cx, window, "pod-count"), "2");
     press(cx, window, &["ctrl-shift-tab"]);
     assert_eq!(label(cx, window, "details-of"), "api");
+
+    // What the keyboard sends for ] and [ with Shift. They also work in text.
+    press(cx, window, &["secondary-}"]);
+    assert_eq!(label(cx, window, "pod-count"), "2");
+    click(cx, window, "filter");
+    press(cx, window, &["secondary-{"]);
+    assert_eq!(label(cx, window, "details-of"), "api");
 }
 
 #[gpui_kit::test]

@@ -60,6 +60,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(KEY_CONTEXT)),
     ]);
     bind_in(cx, Some(KEY_CONTEXT), "secondary-f", Search);
+    // Shift with ] arrives as }, without Shift. So "secondary-shift-]" would
+    // never match.
+    bind_in(cx, Some(KEY_CONTEXT), "secondary-}", NextTab);
+    bind_in(cx, Some(KEY_CONTEXT), "secondary-{", PreviousTab);
     // On Linux and Windows, a text field uses the same keys to delete. That
     // only makes no sense in the details, where nothing can be edited.
     for context in [KEY_CONTEXT, "Details > Input"] {
