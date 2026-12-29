@@ -12,10 +12,11 @@ Finish milestones in order. Each ends in something usable.
 
 - [x] Connection timeout and cancel button
 - [x] Resolve the login shell's `PATH` at startup on macOS
-- [ ] Pod list in a virtualized table: name, namespace, status, restarts, age, node
-- [ ] Live updates through a watcher
+- [x] Pod list in a virtualized table: name, namespace, status, restarts, age, node
+- [x] Live updates through a watcher
+- [ ] Group pods by health, namespace or node, and filter them by name
 - [ ] Namespace switcher that also works when listing namespaces is forbidden
-- [ ] Context and namespace always visible
+- [x] Context and namespace always visible
 
 **Done when:** a pod created in kind appears without a refresh, restarting the cluster recovers by itself, and a list of 5,000 pods scrolls smoothly.
 

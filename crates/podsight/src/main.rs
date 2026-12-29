@@ -1,5 +1,5 @@
-use gpui_kit::{AppContext, TaskExt, TitlebarOptions, WindowOptions};
-use podsight::ClusterPicker;
+use gpui_kit::{AppContext, TaskExt, WindowOptions, component::TitleBar, px, size};
+use podsight::Workspace;
 use podsight_core::{Backend, Contexts};
 use tracing_subscriber::EnvFilter;
 
@@ -18,14 +18,11 @@ fn main() -> Result<(), podsight_core::Error> {
         .run(move |cx| {
             gpui_kit::init(cx);
             let options = WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some("PodSight".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
+                window_min_size: Some(size(px(820.), px(480.))),
+                ..TitleBar::window_options()
             };
-            gpui_kit::open_window(options, cx, |_, cx| {
-                cx.new(|_| ClusterPicker::new(backend, contexts))
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| Workspace::new(backend, contexts, window, cx))
             })
             .detach_and_log_err(cx);
         });

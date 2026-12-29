@@ -12,5 +12,5 @@ mod watch;
 pub use backend::{Backend, BackendTask, Cluster};
 pub use contexts::{ClusterContext, Contexts};
 pub use error::{Error, Result};
-pub use pods::PodRow;
+pub use pods::{Health, PodRow};
 pub use watch::{PodList, PodWatch, WatchState};

@@ -48,8 +48,8 @@ This app holds credentials for real clusters.
 ## Tests
 
 - Put logic in `podsight-core` or plain functions and test it with `#[test]`.
-- Test UI flows with `#[gpui_kit::test]` against the real view. Follow `crates/podsight/tests/cluster_picker.rs`.
-- gpui-kit's `wait_for` uses a simulated clock that Tokio and the network ignore. When a test waits on `Backend`, use the real-time loop in that file.
+- Test UI flows with `#[gpui_kit::test]` against the real view. Follow `crates/podsight/tests/pods.rs`, which uses the fake cluster in `crates/podsight-core/tests/fake_cluster/`.
+- gpui-kit's `wait_for` uses a simulated clock that Tokio and the network ignore. When a test waits on `Backend`, use `wait_for_label` in `crates/podsight/tests/support/mod.rs`.
 - A bug fix starts with a failing test.
 
 ## Working style

@@ -6,7 +6,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com) and [Semanti
 
 ### Added
 
-- Choose a context from your kubeconfig and see the cluster's Kubernetes version.
+- Choose a context from your kubeconfig, and switch to another one from the sidebar.
+- See a cluster's pods, updated live, with the same status words as `kubectl`. An icon marks the ones that need attention: failing pods, and pods that take more than a minute to start or stop.
+- When the connection is lost, the last known pods stay visible and are marked as possibly out of date. PodSight reconnects by itself.
 - Cancel a connection attempt. PodSight also gives up by itself, and says why, when a cluster doesn't answer within 15 seconds or signing in takes longer than 2 minutes.
 - On macOS, login commands such as `aws` are found when PodSight is opened from Finder. If one is missing, PodSight names it.
 

@@ -9,6 +9,16 @@ use k8s_openapi::{
 /// Without it, every normal deploy would briefly show up as one.
 const PATIENCE: Duration = Duration::from_secs(60);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Health {
+    /// The pod is failing, or takes too long to start or stop.
+    NeedsAttention,
+    /// Starting or stopping, and still within the normal time.
+    Changing,
+    /// Running, or finished without an error.
+    Healthy,
+}
+
 /// What the pod list shows about one pod.
 ///
 /// Only holds what is shown. A whole pod can contain passwords in its
@@ -56,15 +66,21 @@ impl PodRow {
         }
     }
 
-    /// Whether the pod is failing, or takes too long to start or stop.
-    pub fn needs_attention(&self, now: SystemTime) -> bool {
+    /// Time alone can change the answer, so ask again now and then.
+    pub fn health(&self, now: SystemTime) -> Health {
         let elapsed = |since| now.duration_since(since).unwrap_or_default();
         match self.condition {
-            Condition::Fine => false,
-            Condition::Failing => true,
-            Condition::Changing { since } => elapsed(since) > PATIENCE,
-            Condition::Recovering { since } => elapsed(since) <= PATIENCE,
+            Condition::Changing { since } if elapsed(since) <= PATIENCE => Health::Changing,
+            Condition::Recovering { since } if elapsed(since) > PATIENCE => Health::Healthy,
+            Condition::Fine => Health::Healthy,
+            Condition::Failing | Condition::Changing { .. } | Condition::Recovering { .. } => {
+                Health::NeedsAttention
+            }
         }
+    }
+
+    pub fn needs_attention(&self, now: SystemTime) -> bool {
+        self.health(now) == Health::NeedsAttention
     }
 
     /// The pod's age, short enough for a table.

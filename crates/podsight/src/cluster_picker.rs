@@ -1,64 +1,74 @@
+use std::rc::Rc;
+
 use gpui_kit::{
-    Context, IntoElement, ParentElement, Render, SharedString, Styled, Task, Window,
+    Context, EventEmitter, IntoElement, ParentElement, Render, Role, SharedString, Styled, Task,
+    Window,
     base::TestSupportExt,
-    component::{
-        ActiveTheme, StyledExt,
-        button::{Button, ButtonVariants},
-        label::Label,
-    },
+    component::{ActiveTheme, Disableable, StyledExt, button::Button, spinner::Spinner},
     div,
     prelude::*,
-    px,
+    rems,
 };
-use podsight_core::{Backend, ClusterContext, Contexts, Result};
+use podsight_core::{Backend, Cluster, ClusterContext, Contexts, Result};
 
 enum Connection {
     Idle,
-    Connecting,
-    Connected { version: String },
-    Failed { message: String },
+    Connecting { context: String },
+    Failed { context: String, message: String },
 }
 
 /// The first screen: pick a context explicitly, so nobody lands in production
 /// by accident.
 pub struct ClusterPicker {
-    backend: Backend,
+    backend: Rc<Backend>,
     contexts: Result<Contexts>,
     listed: Vec<ClusterContext>,
-    selected: Option<String>,
     connection: Connection,
     /// Replacing or clearing this cancels the connection attempt.
     _connecting: Option<Task<()>>,
 }
 
+/// The user picked a cluster and it answered.
+pub struct Connected(pub Cluster);
+
+impl EventEmitter<Connected> for ClusterPicker {}
+
 impl ClusterPicker {
-    pub fn new(backend: Backend, contexts: Result<Contexts>) -> Self {
+    pub fn new(backend: Rc<Backend>, contexts: Result<Contexts>) -> Self {
         let listed = contexts.as_ref().map(Contexts::list).unwrap_or_default();
         Self {
             backend,
             contexts,
             listed,
-            selected: None,
             connection: Connection::Idle,
             _connecting: None,
         }
     }
 
-    fn connect(&mut self, name: String, cx: &mut Context<Self>) {
+    /// The names of all contexts.
+    pub fn names(&self) -> Vec<SharedString> {
+        let names = self.listed.iter().map(|context| &context.name);
+        names.map(SharedString::from).collect()
+    }
+
+    pub fn connect(&mut self, context: String, cx: &mut Context<Self>) {
         let Ok(contexts) = &self.contexts else {
             return;
         };
-        let request = self.backend.connect(contexts, &name);
-        self.selected = Some(name);
-        self.connection = Connection::Connecting;
+        let request = self.backend.connect(contexts, &context);
+        self.connection = Connection::Connecting {
+            context: context.clone(),
+        };
         self._connecting = Some(cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
                 this.connection = match result {
-                    Ok(cluster) => Connection::Connected {
-                        version: cluster.version().to_owned(),
-                    },
+                    Ok(cluster) => {
+                        cx.emit(Connected(cluster));
+                        Connection::Idle
+                    }
                     Err(error) => Connection::Failed {
+                        context,
                         message: error.to_string(),
                     },
                 };
@@ -71,96 +81,120 @@ impl ClusterPicker {
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
         self._connecting = None;
-        self.selected = None;
         self.connection = Connection::Idle;
         cx.notify();
     }
 
-    fn status(&self) -> SharedString {
+    fn status(&self) -> (SharedString, bool) {
         if let Err(error) = &self.contexts {
-            return error.to_string().into();
+            return (error.to_string().into(), true);
         }
         if self.listed.is_empty() {
-            return "No contexts found in your kubeconfig.".into();
+            return ("No contexts found in your kubeconfig.".into(), true);
         }
-        let name = self.selected.as_deref().unwrap_or_default();
         match &self.connection {
-            Connection::Idle => "Pick a cluster to connect to.".into(),
-            Connection::Connecting => format!("Connecting to {name}…").into(),
-            Connection::Connected { version } => {
-                format!("Connected to {name} (Kubernetes {version})").into()
+            Connection::Idle => (
+                "From your kubeconfig. PodSight connects only to the one you pick.".into(),
+                false,
+            ),
+            Connection::Connecting { context } => {
+                (format!("Connecting to {context}…").into(), false)
             }
-            Connection::Failed { message } => {
-                format!("Could not connect to {name}: {message}").into()
-            }
+            Connection::Failed { context, message } => (
+                format!("Could not connect to {context}: {message}").into(),
+                true,
+            ),
         }
+    }
+
+    fn row(&self, context: &ClusterContext, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let name = context.name.clone();
+        let connecting = match &self.connection {
+            Connection::Connecting { context } => Some(context == &name),
+            _ => None,
+        };
+        let note = context.is_current.then_some("kubectl's current");
+        Button::new(SharedString::from(format!("context-{name}")))
+            .outline()
+            .accessibility_label(match note {
+                Some(note) => format!("{name}, {note}"),
+                None => name.clone(),
+            })
+            .disabled(connecting.is_some())
+            .w_full()
+            .h_11()
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .gap_3()
+                    .justify_between()
+                    .child(div().min_w_0().truncate().child(name.clone()))
+                    .map(|row| match connecting {
+                        Some(true) => row.child(Spinner::new()),
+                        _ => row.children(note.map(|note| {
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(note)
+                        })),
+                    }),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.connect(name.clone(), cx)))
     }
 }
 
 impl Render for ClusterPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let status = self.status();
-        let connecting = matches!(self.connection, Connection::Connecting);
-        let buttons = self
+        let (status, is_problem) = self.status();
+        let rows: Vec<_> = self
             .listed
             .iter()
-            .map(|context| {
-                let name = context.name.clone();
-                let label = if context.is_current {
-                    format!("{name} (kubectl current)")
-                } else {
-                    name.clone()
-                };
-                let selected = self.selected.as_ref() == Some(&name);
-                Button::new(SharedString::from(format!("context-{name}")))
-                    .label(label)
-                    .when(selected, |button| button.primary())
-                    .on_click(cx.listener(move |this, _, _, cx| this.connect(name.clone(), cx)))
-            })
-            .collect::<Vec<_>>();
+            .map(|context| self.row(context, cx))
+            .collect();
+        let cancel = matches!(self.connection, Connection::Connecting { .. }).then(|| {
+            Button::new("cancel-connection")
+                .label("Cancel")
+                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
+        });
 
-        div()
-            .size_full()
-            .v_flex()
-            .gap_3()
-            .p_6()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(Label::new("Choose a cluster").text_size(px(20.)))
-            .child(
-                // The minimum height fits the button, so the list below
-                // doesn't move when the button appears.
-                div()
-                    .h_flex()
-                    .min_h_8()
-                    .gap_3()
-                    .child(
-                        div()
-                            .id("status")
-                            .role(gpui_kit::Role::Status)
-                            .test_support()
-                            .aria_label(status.clone())
-                            .min_w_0()
-                            .child(status),
-                    )
-                    .when(connecting, |row| {
-                        row.child(
-                            Button::new("cancel-connection")
-                                .label("Cancel")
-                                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+        div().id("contexts").size_full().overflow_y_scroll().child(
+            div()
+                .v_flex()
+                .w_full()
+                .max_w(rems(32.))
+                .mx_auto()
+                .px_4()
+                .py_12()
+                .gap_4()
+                .child(div().text_xl().font_semibold().child("Choose a cluster"))
+                .child(
+                    // The minimum height fits the button, so the list below
+                    // doesn't move when the button appears.
+                    div()
+                        .h_flex()
+                        .min_h_8()
+                        .gap_3()
+                        .justify_between()
+                        .child(
+                            div()
+                                .id("status")
+                                .role(Role::Status)
+                                .test_support()
+                                .aria_label(status.clone())
+                                .min_w_0()
+                                .text_sm()
+                                .text_color(if is_problem {
+                                    cx.theme().red
+                                } else {
+                                    cx.theme().muted_foreground
+                                })
+                                .child(status),
                         )
-                    }),
-            )
-            .child(
-                div()
-                    .id("contexts")
-                    .v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_2()
-                    .items_start()
-                    .overflow_y_scroll()
-                    .children(buttons),
-            )
+                        .children(cancel),
+                )
+                .child(div().v_flex().gap_2().children(rows)),
+        )
     }
 }

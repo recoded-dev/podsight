@@ -1,0 +1,95 @@
+//! Opens the real window and reads it in tests.
+#![allow(dead_code, reason = "not every test file uses everything")]
+
+#[path = "../../../podsight-core/tests/fake_cluster/mod.rs"]
+pub mod fake_cluster;
+
+use std::time::{Duration, Instant};
+
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext, ElementId, TestAppContext, Window, WindowOptions,
+    test::TestWindowExt,
+};
+use podsight::Workspace;
+use podsight_core::{Backend, Contexts};
+
+/// A kubeconfig with one context, `kind-dev`.
+pub fn contexts(server: &str) -> Contexts {
+    Contexts::from_yaml(&format!(
+        r#"
+apiVersion: v1
+kind: Config
+current-context: kind-dev
+clusters: [{{ name: local, cluster: {{ server: "{server}" }} }}]
+contexts: [{{ name: kind-dev, context: {{ cluster: local, user: dev }} }}]
+users: [{{ name: dev, user: {{}} }}]
+"#
+    ))
+    .expect("valid kubeconfig")
+}
+
+pub async fn open(cx: &mut TestAppContext, contexts: Contexts) -> AnyWindowHandle {
+    // The backend's Tokio threads are outside GPUI's deterministic executor.
+    cx.executor().allow_parking();
+    cx.update(gpui_kit::init);
+    let backend = Backend::new().expect("backend");
+    let (window, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Workspace::new(backend, Ok(contexts), window, cx))
+            })
+        })
+        .await
+        .expect("open window");
+    window
+}
+
+/// Draws the window and then does something with it.
+pub fn with_window<T>(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    act: impl FnOnce(&mut Window, &mut App) -> T,
+) -> T {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        act(window, cx)
+    })
+    .expect("window")
+}
+
+pub fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) {
+    with_window(cx, window, |window, cx| window.click(id, cx));
+}
+
+pub fn label(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) -> String {
+    let id = id.into();
+    with_window(cx, window, |window, _| {
+        let element = window.try_find(id);
+        element.and_then(|element| element.label().map(str::to_owned))
+    })
+    .unwrap_or_default()
+}
+
+/// Waits in real time: gpui-kit's own `wait_for` advances a simulated clock,
+/// which Tokio and the network do not follow.
+pub fn wait_for_label(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    id: impl Into<ElementId>,
+    prefix: &str,
+) {
+    let id = id.into();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        cx.run_until_parked();
+        let label = label(cx, window, id.clone());
+        if label.starts_with(prefix) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{id:?} is still {label:?}, not {prefix:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
