@@ -1,9 +1,15 @@
+use std::io::ErrorKind;
+
 use kube::{
     Client, Config,
+    client::AuthError,
     config::{KubeConfigOptions, Kubeconfig},
 };
 
-use crate::{Error, Result};
+use crate::{
+    Error, Result,
+    shell_path::{ShellPath, set_path},
+};
 
 /// One entry from the user's kubeconfig.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,19 +63,39 @@ impl Contexts {
     /// kube-rs runs the kubeconfig's login command here and blocks its thread
     /// until the command exits, so this happens on Tokio's blocking pool.
     /// Dropping the future stops waiting, but can't stop the command.
-    pub(crate) async fn client(&self, context: &str) -> Result<Client> {
+    pub(crate) async fn client(
+        &self,
+        context: &str,
+        shell_path: Option<&ShellPath>,
+    ) -> Result<Client> {
         let options = KubeConfigOptions {
             context: Some(context.to_owned()),
             ..Default::default()
         };
-        let config = Config::from_custom_kubeconfig(self.kubeconfig.clone(), &options).await?;
+        let mut config = Config::from_custom_kubeconfig(self.kubeconfig.clone(), &options).await?;
+        let mut command = None;
+        if let Some(exec) = &mut config.auth_info.exec {
+            command = exec.command.clone();
+            if let Some(shell_path) = shell_path
+                && let Some(path) = shell_path.get().await
+            {
+                set_path(exec, path);
+            }
+        }
         let client = tokio::task::spawn_blocking(move || Client::try_from(config))
             .await
             .map_err(|error| {
                 tracing::error!(%error, "creating the client failed");
                 Error::TaskFailed
-            })??;
-        Ok(client)
+            })?;
+        client.map_err(|error| match (error, command) {
+            (kube::Error::Auth(AuthError::AuthExecStart(error)), Some(command))
+                if error.kind() == ErrorKind::NotFound =>
+            {
+                Error::LoginCommandMissing(command)
+            }
+            (error, _) => error.into(),
+        })
     }
 }
 

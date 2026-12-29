@@ -5,6 +5,7 @@
 mod backend;
 mod contexts;
 mod error;
+mod shell_path;
 
 pub use backend::{Backend, BackendTask};
 pub use contexts::{ClusterContext, Contexts};

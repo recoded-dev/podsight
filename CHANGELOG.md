@@ -8,6 +8,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com) and [Semanti
 
 - Choose a context from your kubeconfig and see the cluster's Kubernetes version.
 - Cancel a connection attempt. PodSight also gives up by itself, and says why, when a cluster doesn't answer within 15 seconds or signing in takes longer than 2 minutes.
+- On macOS, login commands such as `aws` are found when PodSight is opened from Finder. If one is missing, PodSight names it.
 
 ### Security
 

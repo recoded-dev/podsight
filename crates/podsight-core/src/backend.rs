@@ -13,7 +13,7 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{Contexts, Error, Result};
+use crate::{Contexts, Error, Result, shell_path::ShellPath};
 
 /// How long each step of a connection may take.
 #[derive(Clone, Copy)]
@@ -43,6 +43,8 @@ impl Default for Limits {
 pub struct Backend {
     runtime: Arc<BackendRuntime>,
     limits: Limits,
+    /// Missing when login commands can use the app's own `PATH`.
+    shell_path: Option<Arc<ShellPath>>,
 }
 
 /// Shuts Tokio down without waiting. Tokio's default is to wait for blocking
@@ -75,7 +77,20 @@ impl Backend {
         Ok(Self {
             runtime: Arc::new(BackendRuntime(Some(runtime))),
             limits: Limits::default(),
+            shell_path: None,
         })
+    }
+
+    /// Finds login commands the way the user's terminal does, also when the
+    /// app was opened from Finder. Starts asking the shell in the background.
+    pub fn with_shell_path(mut self) -> Self {
+        self.shell_path = ShellPath::detect().map(Arc::new);
+        if let Some(shell_path) = self.shell_path.clone() {
+            self.runtime.spawn(async move {
+                shell_path.get().await;
+            });
+        }
+        self
     }
 
     /// Connects to a context and returns the API server's version. Gives up
@@ -84,8 +99,9 @@ impl Backend {
         let contexts = contexts.clone();
         let context = context.to_owned();
         let Limits { sign_in, server } = self.limits;
+        let shell_path = self.shell_path.clone();
         self.spawn(async move {
-            let client = timeout(sign_in, contexts.client(&context))
+            let client = timeout(sign_in, contexts.client(&context, shell_path.as_deref()))
                 .await
                 .map_err(|_| Error::SignInTimeout(sign_in))??;
             let version = timeout(server, client.apiserver_version())
@@ -134,6 +150,8 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
+    #[cfg(unix)]
+    use crate::shell_path::tests::fake_shell;
 
     fn backend(sign_in: Duration, server: Duration) -> Backend {
         Backend {
@@ -214,6 +232,51 @@ users: [{{ name: dev, user: {user} }}]
         let message = error.to_string();
         assert!(!message.contains("fake"), "{message}");
         assert!(message.starts_with("signing in failed"), "{message}");
+    }
+
+    /// Signs in with a command that only a `PATH` with our own folder finds.
+    #[cfg(unix)]
+    fn login_through(name: &str, shell_path: impl FnOnce(&str) -> Option<ShellPath>) -> Error {
+        let folder = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::os::unix::fs::symlink("/bin/sh", folder.join(name)).expect("command");
+        let user = format!(
+            r#"{{ exec: {{ apiVersion: client.authentication.k8s.io/v1, command: {name}, args: ["-c", "echo '{{ kind: ExecCredential, status: {{ token: fake }} }}'"], interactiveMode: Never }} }}"#
+        );
+        let backend = Backend {
+            shell_path: shell_path(&folder.display().to_string()).map(Arc::new),
+            ..backend(Duration::from_secs(20), Duration::from_secs(20))
+        };
+
+        // Nothing listens on the port, so a login that works still ends in an
+        // error, but in one about the connection.
+        let result = backend
+            .runtime
+            .block_on(backend.server_version(&contexts("http://127.0.0.1:1", &user), "kind-dev"));
+        std::fs::remove_dir_all(&folder).expect("clean up");
+        result.expect_err("nothing listens")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_login_command_is_found_through_the_shells_path() {
+        let error = login_through("podsight-test-found", |folder| {
+            let setup = format!("PATH='{folder}'");
+            Some(fake_shell(&setup, Duration::from_secs(20)))
+        });
+
+        assert!(matches!(error, Error::Kube(_)), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_login_command_is_named() {
+        let error = login_through("podsight-test-missing", |_| None);
+
+        assert!(
+            matches!(&error, Error::LoginCommandMissing(command) if command == "podsight-test-missing"),
+            "{error}"
+        );
     }
 
     #[cfg(unix)]

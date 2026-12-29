@@ -10,7 +10,7 @@ fn main() -> Result<(), podsight_core::Error> {
         )
         .init();
 
-    let backend = Backend::new()?;
+    let backend = Backend::new()?.with_shell_path();
     let contexts = Contexts::load();
 
     gpui_kit::application()

@@ -11,7 +11,7 @@ Finish milestones in order. Each ends in something usable.
 ## M1: Live pods
 
 - [x] Connection timeout and cancel button
-- [ ] Resolve the login shell's `PATH` at startup on macOS
+- [x] Resolve the login shell's `PATH` at startup on macOS
 - [ ] Pod list in a virtualized table: name, namespace, status, restarts, age, node
 - [ ] Live updates through a watcher
 - [ ] Namespace switcher that also works when listing namespaces is forbidden

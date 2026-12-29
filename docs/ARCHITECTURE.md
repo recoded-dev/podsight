@@ -42,7 +42,8 @@ Dropping the subscription stops the watch. `kube-rs` reconnects after errors; th
 
 ## Known traps
 
-- **PATH on macOS.** Apps opened from Finder don't inherit the shell's `PATH`, so exec plugins such as `aws` or `gke-gcloud-auth-plugin` are not found, even though `cargo run` works. M1 resolves the login shell's `PATH` at startup.
+- **PATH on macOS.** Apps opened from Finder don't inherit the shell's `PATH`, so exec plugins such as `aws` or `gke-gcloud-auth-plugin` are not found, even though `cargo run` works. `Backend::with_shell_path` asks an interactive login shell for it once, in the background, and gives up after 5 seconds. The result is set only on exec plugins, because changing the app's own environment needs `unsafe`. Other shell variables, such as `AWS_PROFILE`, are not copied.
+- **Errors that quote secrets.** kube-rs errors can contain an exec plugin's output or lines of the kubeconfig. `Error` replaces those messages with its own. Check what a new kube-rs error can contain before showing it.
 - **Expired credentials.** An exec plugin may open a browser or wait for input. So signing in has its own, longer time limit than waiting for the server, and the user can cancel.
 - **Blocking exec plugins.** `Client::try_from` runs the exec plugin and blocks its thread until the plugin exits. On a runtime worker that would stall every other task, and Tokio's timers with them, so clients are created with `spawn_blocking`. Cancelling only stops waiting: kube-rs offers no way to stop the plugin itself, which runs until it exits. `Backend` therefore shuts its runtime down without waiting.
 - **Permissions.** Users often can't list namespaces or some resources. Treat "forbidden" as a normal state with its own message.

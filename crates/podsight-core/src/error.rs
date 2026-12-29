@@ -23,6 +23,11 @@ pub enum Error {
     )]
     LoginCommandFailed { command: String, status: ExitStatus },
     #[error(
+        "the login command \"{0}\" was not found. Check that it is installed and that \
+         it runs in a terminal."
+    )]
+    LoginCommandMissing(String),
+    #[error(
         "signing in failed. To see why, connect to this cluster with kubectl in a \
          terminal."
     )]
