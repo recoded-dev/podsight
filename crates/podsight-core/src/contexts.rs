@@ -3,7 +3,7 @@ use kube::{
     config::{KubeConfigOptions, Kubeconfig},
 };
 
-use crate::Result;
+use crate::{Error, Result};
 
 /// One entry from the user's kubeconfig.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,13 +53,23 @@ impl Contexts {
     }
 
     /// Creates a client for one context without changing the current context.
+    ///
+    /// kube-rs runs the kubeconfig's login command here and blocks its thread
+    /// until the command exits, so this happens on Tokio's blocking pool.
+    /// Dropping the future stops waiting, but can't stop the command.
     pub(crate) async fn client(&self, context: &str) -> Result<Client> {
         let options = KubeConfigOptions {
             context: Some(context.to_owned()),
             ..Default::default()
         };
         let config = Config::from_custom_kubeconfig(self.kubeconfig.clone(), &options).await?;
-        Ok(Client::try_from(config)?)
+        let client = tokio::task::spawn_blocking(move || Client::try_from(config))
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "creating the client failed");
+                Error::TaskFailed
+            })??;
+        Ok(client)
     }
 }
 

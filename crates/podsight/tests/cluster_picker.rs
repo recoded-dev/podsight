@@ -1,8 +1,9 @@
 //! Drives the real view in a headless window against a stub API server.
 
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
+    sync::mpsc::{Receiver, channel},
     time::{Duration, Instant},
 };
 
@@ -29,6 +30,29 @@ fn stub_api_server() -> String {
         }
     });
     format!("http://{address}")
+}
+
+#[derive(Debug, PartialEq)]
+enum SilentServerEvent {
+    RequestReceived,
+    ConnectionClosed,
+}
+
+/// Accepts one request and never answers it, like a cluster that hangs.
+fn silent_api_server() -> (String, Receiver<SilentServerEvent>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let address = listener.local_addr().expect("address");
+    let (events, received) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("connection");
+        let mut buffer = [0; 1024];
+        assert!(stream.read(&mut buffer).expect("request") > 0);
+        events.send(SilentServerEvent::RequestReceived).ok();
+        // Ends with zero bytes or an error once the client hangs up.
+        while stream.read(&mut buffer).is_ok_and(|count| count > 0) {}
+        events.send(SilentServerEvent::ConnectionClosed).ok();
+    });
+    (format!("http://{address}"), received)
 }
 
 fn contexts(server: &str) -> Contexts {
@@ -128,4 +152,39 @@ async fn an_unreachable_cluster_shows_an_error(cx: &mut TestAppContext) {
     .expect("window");
 
     wait_for_status(cx, window, "Could not connect to kind-dev:");
+}
+
+#[gpui_kit::test]
+async fn cancelling_stops_the_connection_attempt(cx: &mut TestAppContext) {
+    let (server, events) = silent_api_server();
+    let window = open(cx, contexts(&server)).await;
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("cancel-connection").is_none());
+        window.click("context-kind-dev", cx);
+    })
+    .expect("window");
+    wait_for_status(cx, window, "Connecting to kind-dev");
+    assert_eq!(
+        events.recv_timeout(Duration::from_secs(20)),
+        Ok(SilentServerEvent::RequestReceived)
+    );
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("cancel-connection", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("status").label(),
+            Some("Pick a cluster to connect to.")
+        );
+        assert!(window.try_find("cancel-connection").is_none());
+    })
+    .expect("window");
+    cx.run_until_parked();
+    assert_eq!(
+        events.recv_timeout(Duration::from_secs(5)),
+        Ok(SilentServerEvent::ConnectionClosed)
+    );
 }

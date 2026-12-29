@@ -1,16 +1,38 @@
 use std::{
     future::Future,
+    ops::Deref,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
+    time::Duration,
 };
 
 use tokio::{
     runtime::{Builder, Runtime},
     task::JoinHandle,
+    time::timeout,
 };
 
 use crate::{Contexts, Error, Result};
+
+/// How long each step of a connection may take.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// Creating the client, which runs the kubeconfig's login command if it
+    /// has one. That command may open a browser and wait for the user.
+    sign_in: Duration,
+    /// Getting an answer from the API server.
+    server: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            sign_in: Duration::from_secs(120),
+            server: Duration::from_secs(15),
+        }
+    }
+}
 
 /// Owns the Tokio runtime that kube-rs needs.
 ///
@@ -19,7 +41,28 @@ use crate::{Contexts, Error, Result};
 /// [`BackendTask`], which any executor can await.
 #[derive(Clone)]
 pub struct Backend {
-    runtime: Arc<Runtime>,
+    runtime: Arc<BackendRuntime>,
+    limits: Limits,
+}
+
+/// Shuts Tokio down without waiting. Tokio's default is to wait for blocking
+/// work, so a login command that hangs would keep the app from closing.
+struct BackendRuntime(Option<Runtime>);
+
+impl Deref for BackendRuntime {
+    type Target = Runtime;
+
+    fn deref(&self) -> &Runtime {
+        self.0.as_ref().expect("the runtime is only taken on drop")
+    }
+}
+
+impl Drop for BackendRuntime {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
 }
 
 impl Backend {
@@ -30,17 +73,25 @@ impl Backend {
             .enable_all()
             .build()?;
         Ok(Self {
-            runtime: Arc::new(runtime),
+            runtime: Arc::new(BackendRuntime(Some(runtime))),
+            limits: Limits::default(),
         })
     }
 
-    /// Connects to a context and returns the API server's version.
+    /// Connects to a context and returns the API server's version. Gives up
+    /// when signing in or waiting for the server takes too long.
     pub fn server_version(&self, contexts: &Contexts, context: &str) -> BackendTask<String> {
         let contexts = contexts.clone();
         let context = context.to_owned();
+        let Limits { sign_in, server } = self.limits;
         self.spawn(async move {
-            let client = contexts.client(&context).await?;
-            Ok(client.apiserver_version().await?.git_version)
+            let client = timeout(sign_in, contexts.client(&context))
+                .await
+                .map_err(|_| Error::SignInTimeout(sign_in))??;
+            let version = timeout(server, client.apiserver_version())
+                .await
+                .map_err(|_| Error::ServerTimeout(server))??;
+            Ok(version.git_version)
         })
     }
 
@@ -78,11 +129,105 @@ impl<T> Drop for BackendTask<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{net::TcpListener, time::Instant};
 
     use tokio::sync::oneshot;
 
     use super::*;
+
+    fn backend(sign_in: Duration, server: Duration) -> Backend {
+        Backend {
+            limits: Limits { sign_in, server },
+            ..Backend::new().expect("runtime")
+        }
+    }
+
+    fn contexts(server: &str, user: &str) -> Contexts {
+        Contexts::from_yaml(&format!(
+            r#"
+apiVersion: v1
+kind: Config
+clusters: [{{ name: local, cluster: {{ server: "{server}" }} }}]
+contexts: [{{ name: kind-dev, context: {{ cluster: local, user: dev }} }}]
+users: [{{ name: dev, user: {user} }}]
+"#
+        ))
+        .expect("valid kubeconfig")
+    }
+
+    /// A context whose login command does not finish for five seconds, far
+    /// longer than any limit in these tests.
+    #[cfg(unix)]
+    fn stuck_login() -> Contexts {
+        contexts(
+            "http://127.0.0.1:1",
+            r#"{ exec: { apiVersion: client.authentication.k8s.io/v1, command: sleep, args: ["5"], interactiveMode: Never } }"#,
+        )
+    }
+
+    #[test]
+    fn a_server_that_never_answers_times_out() {
+        // The system accepts connections for a listener, but nobody replies.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        let backend = backend(Duration::from_secs(20), Duration::from_millis(200));
+
+        let task =
+            backend.server_version(&contexts(&format!("http://{address}"), "{}"), "kind-dev");
+        let result = backend
+            .runtime
+            .block_on(async { tokio::time::timeout(Duration::from_secs(10), task).await });
+
+        assert!(matches!(
+            result.expect("gave up in time"),
+            Err(Error::ServerTimeout(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stuck_login_command_times_out() {
+        let backend = backend(Duration::from_millis(200), Duration::from_secs(20));
+
+        let result = backend
+            .runtime
+            .block_on(backend.server_version(&stuck_login(), "kind-dev"));
+
+        assert!(matches!(result, Err(Error::SignInTimeout(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stuck_login_commands_do_not_block_other_work() {
+        let backend = backend(Duration::from_secs(20), Duration::from_secs(20));
+        let contexts = stuck_login();
+        // More than the runtime has workers.
+        let _stuck: Vec<_> = (0..4)
+            .map(|_| backend.server_version(&contexts, "kind-dev"))
+            .collect();
+        std::thread::sleep(Duration::from_millis(300));
+
+        // Tokio's timers run on the same workers, so measure with the clock.
+        let waiting = Instant::now();
+        let other = backend.spawn(async { Ok(()) });
+        backend.runtime.block_on(other).expect("other work");
+
+        assert!(waiting.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_does_not_wait_for_a_stuck_login_command() {
+        let backend = backend(Duration::from_secs(20), Duration::from_secs(20));
+        let task = backend.server_version(&stuck_login(), "kind-dev");
+        std::thread::sleep(Duration::from_millis(300));
+
+        let closing = Instant::now();
+        drop(task);
+        drop(backend);
+
+        assert!(closing.elapsed() < Duration::from_secs(2));
+    }
 
     #[test]
     fn dropping_a_task_cancels_its_work() {

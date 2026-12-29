@@ -43,6 +43,7 @@ Dropping the subscription stops the watch. `kube-rs` reconnects after errors; th
 ## Known traps
 
 - **PATH on macOS.** Apps opened from Finder don't inherit the shell's `PATH`, so exec plugins such as `aws` or `gke-gcloud-auth-plugin` are not found, even though `cargo run` works. M1 resolves the login shell's `PATH` at startup.
-- **Expired credentials.** An exec plugin may open a browser or wait for input. Connection attempts need a timeout and a cancel button.
+- **Expired credentials.** An exec plugin may open a browser or wait for input. So signing in has its own, longer time limit than waiting for the server, and the user can cancel.
+- **Blocking exec plugins.** `Client::try_from` runs the exec plugin and blocks its thread until the plugin exits. On a runtime worker that would stall every other task, and Tokio's timers with them, so clients are created with `spawn_blocking`. Cancelling only stops waiting: kube-rs offers no way to stop the plugin itself, which runs until it exits. `Backend` therefore shuts its runtime down without waiting.
 - **Permissions.** Users often can't list namespaces or some resources. Treat "forbidden" as a normal state with its own message.
 - **Proxies.** kube-rs reads `HTTPS_PROXY` and `NO_PROXY`. Without its `http-proxy` and `socks5` features it refuses to connect when a proxy is set, so keep both enabled.

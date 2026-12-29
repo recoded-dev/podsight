@@ -27,7 +27,7 @@ pub struct ClusterPicker {
     listed: Vec<ClusterContext>,
     selected: Option<String>,
     connection: Connection,
-    /// Replacing this cancels the previous connection attempt.
+    /// Replacing or clearing this cancels the connection attempt.
     _connecting: Option<Task<()>>,
 }
 
@@ -67,6 +67,13 @@ impl ClusterPicker {
         cx.notify();
     }
 
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        self._connecting = None;
+        self.selected = None;
+        self.connection = Connection::Idle;
+        cx.notify();
+    }
+
     fn status(&self) -> SharedString {
         if let Err(error) = &self.contexts {
             return error.to_string().into();
@@ -91,6 +98,7 @@ impl ClusterPicker {
 impl Render for ClusterPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = self.status();
+        let connecting = matches!(self.connection, Connection::Connecting);
         let buttons = self
             .listed
             .iter()
@@ -118,12 +126,28 @@ impl Render for ClusterPicker {
             .text_color(cx.theme().foreground)
             .child(Label::new("Choose a cluster").text_size(px(20.)))
             .child(
+                // The minimum height fits the button, so the list below
+                // doesn't move when the button appears.
                 div()
-                    .id("status")
-                    .role(gpui_kit::Role::Status)
-                    .test_support()
-                    .aria_label(status.clone())
-                    .child(status),
+                    .h_flex()
+                    .min_h_8()
+                    .gap_3()
+                    .child(
+                        div()
+                            .id("status")
+                            .role(gpui_kit::Role::Status)
+                            .test_support()
+                            .aria_label(status.clone())
+                            .min_w_0()
+                            .child(status),
+                    )
+                    .when(connecting, |row| {
+                        row.child(
+                            Button::new("cancel-connection")
+                                .label("Cancel")
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                        )
+                    }),
             )
             .child(
                 div()
