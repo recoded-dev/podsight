@@ -1,13 +1,11 @@
 use gpui_kit::{AppContext, QuitMode, TaskExt, WindowOptions, component::TitleBar, px, size};
 use podsight::Workspaces;
 use podsight_core::{Backend, Contexts};
-use tracing_subscriber::EnvFilter;
 
 fn main() -> Result<(), podsight_core::Error> {
+    let wanted = std::env::var("RUST_LOG").ok();
     tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),
-        )
+        .with_env_filter(podsight::log_filter(wanted.as_deref()))
         .init();
 
     let backend = Backend::new()?.with_shell_path();

@@ -8,6 +8,7 @@ mod explanation_box;
 mod item;
 mod kind_groups;
 mod list_view;
+mod log;
 mod log_view;
 mod menu;
 mod namespace_list;
@@ -20,5 +21,6 @@ mod workspace;
 mod workspaces;
 mod yaml_view;
 
+pub use log::log_filter;
 pub use menu::init;
 pub use workspaces::Workspaces;

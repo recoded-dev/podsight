@@ -35,3 +35,4 @@ This project follows [Keep a Changelog](https://keepachangelog.com) and [Semanti
 ### Security
 
 - Error messages no longer quote a login command's output or lines from your kubeconfig, which could contain tokens.
+- An answer from a cluster that PodSight can't read is no longer written to the terminal. It could contain the values of environment variables.
