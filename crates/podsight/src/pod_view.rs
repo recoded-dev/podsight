@@ -182,6 +182,10 @@ impl PodView {
         }
     }
 
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
     /// Starts to search in the page on screen. Returns whether that is possible.
     pub fn search(&mut self, cx: &mut Context<Self>) -> bool {
         match (self.page, &self.logs, &self.yaml) {
@@ -209,10 +213,9 @@ impl PodView {
                 YamlView::new(&self.backend, &self.cluster, namespace, name, window, cx)
             }));
         }
-        // What had the focus may be gone, and then shortcuts stop working.
-        if self.focus.contains_focused(window, cx) {
-            self.focus.focus(window, cx);
-        }
+        // What had the focus may be gone, and then shortcuts stop working. The
+        // focus also decides what the shortcut to search is about.
+        self.focus.focus(window, cx);
         cx.notify();
     }
 

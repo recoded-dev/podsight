@@ -153,7 +153,6 @@ async fn the_logs_can_be_searched(cx: &mut TestAppContext) {
     server.write_log("shop", "web", "one error");
     let window = open_logs(cx, &server).await;
     wait_for_label(cx, window, "log-status", "1 line");
-    // The focus is still in the list of pods.
     press(cx, window, &["secondary-f"]);
     with_window(cx, window, |window, cx| window.input("error", cx));
     cx.run_until_parked();

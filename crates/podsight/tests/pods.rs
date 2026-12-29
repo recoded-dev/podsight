@@ -150,6 +150,40 @@ async fn the_filter_searches_names(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn the_shortcut_searches_where_the_user_is(cx: &mut TestAppContext) {
+    let server = FakeCluster::start();
+    server.put_pod("shop", "api", RUNNING);
+    server.put_pod("shop", "web", RUNNING);
+    server.write_log("shop", "api", "ready");
+    let window = open_cluster(cx, &server).await;
+    search(cx, window, "x");
+    assert_eq!(label(cx, window, "pod-count"), "0 of 2");
+    search(cx, window, "a");
+    assert_eq!(label(cx, window, "pod-count"), "1 of 2", "x was replaced");
+
+    click(cx, window, ("row", 1_usize));
+    wait_for_label(cx, window, "details-status", "Running");
+    click(cx, window, "Logs");
+    wait_for_label(cx, window, "log-status", "1 line");
+    search(cx, window, "x");
+    assert_eq!(
+        label(cx, window, "pod-count"),
+        "1 of 2",
+        "it is for the logs"
+    );
+
+    click(cx, window, ("row", 1_usize));
+    search(cx, window, "x");
+    assert_eq!(label(cx, window, "pod-count"), "0 of 2");
+}
+
+fn search(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
+    press(cx, window, &["secondary-f"]);
+    with_window(cx, window, |window, cx| window.input(text, cx));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
 async fn the_selection_skips_headings_and_follows_its_pod(cx: &mut TestAppContext) {
     let server = FakeCluster::start();
     server.put_pod("shop", "a", CRASHING);

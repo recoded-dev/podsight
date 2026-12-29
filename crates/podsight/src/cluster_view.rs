@@ -483,6 +483,21 @@ impl ClusterView {
         cx.notify();
     }
 
+    /// Searches where the user is: in the details, or else in the list.
+    fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.visible_details().cloned();
+        let view = view.filter(|view| self.front.is_some() || view.read(cx).has_focus(window, cx));
+        if view.is_some_and(|view| view.update(cx, PodView::search)) {
+            return;
+        }
+        if self.front.is_none() {
+            self.filter.update(cx, |filter, cx| {
+                filter.focus(window, cx);
+                filter.select_all(window, cx);
+            });
+        }
+    }
+
     /// The details that the user looks at, in a tab or next to the list.
     fn visible_details(&self) -> Option<&Entity<PodView>> {
         let details = match self.front {
@@ -911,12 +926,7 @@ impl Render for ClusterView {
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|this, _: &Search, _, cx| {
-                let view = this.visible_details().cloned();
-                if !view.is_some_and(|view| view.update(cx, PodView::search)) {
-                    cx.propagate();
-                }
-            }))
+            .on_action(cx.listener(|this, _: &Search, window, cx| this.search(window, cx)))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
                 this.step_tab(this.tabs.len(), window, cx);
