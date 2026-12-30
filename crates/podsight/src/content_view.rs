@@ -14,11 +14,13 @@ use gpui_kit::{
     prelude::*,
 };
 use podsight_core::{
-    Entry, Health, Ingress, PodRow, ResourceRow, Service, WatchState, WatchedList,
+    Entry, Health, Ingress, PodRow, ResourceKind, ResourceRef, ResourceRow, Service, WatchState,
+    WatchedList,
 };
 
 use crate::{
     details_view::DetailsView,
+    link::link,
     overview::section,
     status::status_label,
     text::{line_icon, text},
@@ -27,7 +29,7 @@ use crate::{
 /// More would make the overview slow. Copying gives all of it.
 const LONGEST: usize = 5000;
 /// A Service or a node can have hundreds.
-const MOST_PODS: usize = 100;
+const MOST_MEMBERS: usize = 100;
 
 pub fn service_sections(service: &Service, cx: &App) -> impl IntoElement + use<> {
     let muted = cx.theme().muted_foreground;
@@ -64,7 +66,7 @@ pub fn service_sections(service: &Service, cx: &App) -> impl IntoElement + use<>
 pub fn ingress_section(
     ingress: &Ingress,
     services: Option<&[Arc<ResourceRow>]>,
-    cx: &App,
+    cx: &Context<DetailsView>,
 ) -> impl IntoElement + use<> {
     let muted = cx.theme().muted_foreground;
     let routes = ingress.routes.iter().enumerate().map(|(place, route)| {
@@ -73,6 +75,11 @@ pub fn ingress_section(
         if is_missing {
             target.push_str(" (does not exist)");
         }
+        let service = route.service.as_ref();
+        let name = service.map(|service| service.name.as_str());
+        let parts = name.into_iter().chain([target.as_str()]);
+        let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
+        let label = format!("{} → {}", route.address, parts.join(", "));
         let below = if route.is_exact {
             "only this address"
         } else {
@@ -83,7 +90,7 @@ pub fn ingress_section(
             .id(("route", place))
             .role(Role::Group)
             .test_support()
-            .aria_label(format!("{} → {target}", route.address))
+            .aria_label(label)
             .v_flex()
             .child(
                 div()
@@ -105,73 +112,134 @@ pub fn ingress_section(
                     } else {
                         line_icon(IconName::ArrowRight).text_color(muted)
                     })
+                    .children(service.map(|service| {
+                        let name = service.name.clone();
+                        if is_missing {
+                            div().min_w_0().child(name)
+                        } else {
+                            div().min_w_0().child(link(name, service.clone(), cx))
+                        }
+                    }))
                     .child(div().min_w_0().child(target)),
             )
     });
     section("Where requests go", cx).child(div().v_flex().gap_2().children(routes))
 }
 
-/// The pods that something else is about, with problems first.
-pub fn pods_section(
-    pods: &WatchedList<PodRow>,
-    now: SystemTime,
-    cx: &App,
+/// Others that belong to the one on screen.
+pub struct Member {
+    about: ResourceRef,
+    status: String,
+    health: Health,
+}
+
+impl Member {
+    pub fn pod(pod: &PodRow, now: SystemTime) -> Self {
+        Self {
+            about: ResourceRef::new(ResourceKind::pod(), &pod.namespace, &pod.name),
+            status: pod.status.clone(),
+            health: pod.health(now),
+        }
+    }
+
+    pub fn job(job: &ResourceRow, now: SystemTime) -> Self {
+        let status = job.status.as_ref();
+        Self {
+            about: ResourceRef::new(ResourceKind::job(), &job.namespace, &job.name),
+            status: status.map(|status| status.text.clone()).unwrap_or_default(),
+            health: job.health(now).unwrap_or(Health::Healthy),
+        }
+    }
+}
+
+/// `id` is for one of them, and `title` for all.
+pub fn members_section(
+    id: &'static str,
+    title: &str,
+    state: &WatchState,
+    members: Vec<Member>,
+    cx: &Context<DetailsView>,
 ) -> impl IntoElement + use<> {
-    let note = match &pods.state {
+    let note = match state {
         WatchState::Loading => Some("Loading…".to_owned()),
         WatchState::Stopped { message } => Some(message.clone()),
-        _ if pods.items.is_empty() => Some("None.".to_owned()),
+        _ if members.is_empty() => Some("None.".to_owned()),
         _ => None,
     };
-    let mut rows: Vec<_> = pods
-        .items
-        .iter()
-        .map(|pod| (pod.health(now), pod))
-        .collect();
-    rows.sort_by_key(|(health, _)| match health {
-        Health::NeedsAttention => 0,
-        Health::Changing => 1,
-        Health::Healthy => 2,
-    });
-    let more = rows.len().saturating_sub(MOST_PODS);
+    let more = members.len().saturating_sub(MOST_MEMBERS);
     let muted = cx.theme().muted_foreground;
-    let count = (!rows.is_empty()).then(|| format!(" ({})", rows.len()));
-    let title = format!("Pods{}", count.unwrap_or_default());
+    let title = match members.len() {
+        0 => title.to_owned(),
+        count => format!("{title} ({count})"),
+    };
+    let first = members.first().map(|member| member.about.namespace.clone());
+    let has_many_places = members
+        .iter()
+        .any(|member| Some(&member.about.namespace) != first.as_ref());
+    let rows = members.into_iter().take(MOST_MEMBERS).enumerate();
+    let rows = rows.map(|(place, member)| {
+        let Member {
+            about,
+            status,
+            health,
+        } = member;
+        let namespace = has_many_places.then(|| about.namespace.clone());
+        div()
+            .id((id, place))
+            .role(Role::Group)
+            .test_support()
+            .aria_label(format!("{}, {status}", about.name))
+            .h_flex()
+            .gap_3()
+            .justify_between()
+            .child(
+                div()
+                    .h_flex()
+                    .min_w_0()
+                    .gap_2()
+                    .child(link(about.name.clone(), about, cx))
+                    .children(namespace.map(|namespace| {
+                        div()
+                            .flex_shrink_0()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(namespace)
+                    })),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .child(status_label(health, status, cx)),
+            )
+    });
     section(title, cx)
         .children(note.map(|note| {
             div()
-                .id("pods-note")
+                .id(SharedString::from(format!("{id}s-note")))
                 .test_support()
                 .aria_label(note.clone())
                 .text_color(muted)
                 .child(note)
         }))
-        .child(
-            div()
-                .v_flex()
-                .gap_1()
-                .children(rows.into_iter().take(MOST_PODS).enumerate().map(
-                    |(place, (health, pod))| {
-                        div()
-                            .id(("pod", place))
-                            .role(Role::Group)
-                            .test_support()
-                            .aria_label(format!("{}, {}", pod.name, pod.status))
-                            .h_flex()
-                            .gap_3()
-                            .justify_between()
-                            .child(div().min_w_0().truncate().child(pod.name.clone()))
-                            .child(div().flex_shrink_0().child(status_label(
-                                health,
-                                pod.status.clone(),
-                                cx,
-                            )))
-                    },
-                )),
-        )
+        .child(div().v_flex().gap_1().children(rows))
         .when(more > 0, |section| {
             section.child(div().text_color(muted).child(format!("And {more} more.")))
         })
+}
+
+/// With problems first.
+pub fn pods_section(
+    pods: &WatchedList<PodRow>,
+    now: SystemTime,
+    cx: &Context<DetailsView>,
+) -> impl IntoElement + use<> {
+    let mut members: Vec<_> = pods.items.iter().map(|pod| Member::pod(pod, now)).collect();
+    members.sort_by_key(|member| match member.health {
+        Health::NeedsAttention => 0,
+        Health::Changing => 1,
+        Health::Healthy => 2,
+    });
+    members_section("pod", "Pods", &pods.state, members, cx)
 }
 
 fn size(bytes: usize) -> String {

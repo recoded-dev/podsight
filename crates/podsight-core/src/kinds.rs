@@ -117,6 +117,10 @@ impl ResourceKind {
         !BUILT_IN.contains(&self.group.as_str())
     }
 
+    pub fn job() -> Self {
+        Self::new("batch", "v1", "jobs", "Job", true)
+    }
+
     pub fn service() -> Self {
         Self::new("", "v1", "services", "Service", true)
     }

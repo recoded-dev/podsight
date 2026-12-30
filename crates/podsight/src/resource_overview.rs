@@ -13,7 +13,7 @@ use gpui_kit::{
 use podsight_core::{Cell, Condition, Content, ResourceDetails};
 
 use crate::{
-    content_view::{ingress_section, pods_section, service_sections},
+    content_view::{Member, ingress_section, members_section, pods_section, service_sections},
     details_view::DetailsView,
     explanation_box::explanation_box,
     overview::{fact, section, status_fact},
@@ -44,10 +44,8 @@ impl DetailsView {
         let age = row
             .age(now)
             .map(|age| ("Created".to_owned(), format!("{age} ago")));
-        let owner = details.owner.clone();
-        let owner = owner.map(|owner| ("Created by".to_owned(), owner));
         let facts = cells.filter(|(_, value)| !value.is_empty());
-        let facts = facts.chain(age).chain(owner).enumerate();
+        let facts = facts.chain(age).enumerate();
         let pods = self.pods.as_ref();
         let services = self.services.as_ref().and_then(|it| it.known());
         let explanation = details.explanation(pods.and_then(|it| it.known()), services, now);
@@ -71,6 +69,12 @@ impl DetailsView {
                             .aria_label(format!("{name}: {value}"))
                             .child(text("value", value));
                         fact(name, value, cx)
+                    }))
+                    .when(!details.makers.is_empty(), |facts| {
+                        facts.child(self.link_fact("Created by", &details.makers, cx))
+                    })
+                    .children(details.mentions.iter().map(|(title, link)| {
+                        self.link_fact(title, std::slice::from_ref(link), cx)
                     })),
             )
             .children(details.content.as_ref().map(|content| match content {
@@ -81,6 +85,11 @@ impl DetailsView {
                 Content::Entries(entries) => self.entries_section(entries, cx).into_any_element(),
             }))
             .children(pods.map(|pods| pods_section(&pods.list, now, cx)))
+            .children(self.jobs.as_ref().map(|jobs| {
+                let members = jobs.list.items.iter();
+                let members = members.map(|job| Member::job(job, now)).collect();
+                members_section("job", "Jobs", &jobs.list.state, members, cx)
+            }))
             .when(!details.conditions.is_empty(), |overview| {
                 let conditions = details.conditions.iter().map(|it| condition_row(it, cx));
                 overview.child(

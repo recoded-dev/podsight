@@ -181,10 +181,21 @@ impl FakeCluster {
 
     /// `labels` looks like `"app":"web"`.
     pub fn put_pod_with_labels(&self, namespace: &str, name: &str, labels: &str, status: &str) {
-        self.shared.change(|state| {
-            let labels = format!(r#""labels":{{{labels}}},"#);
-            state.put_pod(namespace, name, &labels, APP, status);
-        });
+        let metadata = format!(r#""labels":{{{labels}}},"#);
+        self.put_pod_with_metadata(namespace, name, &metadata, APP, status);
+    }
+
+    /// `metadata` is more fields, with a comma after each.
+    pub fn put_pod_with_metadata(
+        &self,
+        namespace: &str,
+        name: &str,
+        metadata: &str,
+        spec: &str,
+        status: &str,
+    ) {
+        self.shared
+            .change(|state| state.put_pod(namespace, name, metadata, spec, status));
     }
 
     /// Adds a kind of resource, such as `apps/v1`, `deployments` and
@@ -762,8 +773,9 @@ impl Shared {
             _ if let Some((place, _)) = other => {
                 // A list of whole objects can be large, and hold Secrets.
                 let is_one = query.contains("metadata.name");
-                let is_right =
-                    is_one || ["deployments", "nodes"].contains(&&*state.kinds[place].plural);
+                let is_right = is_one
+                    || ["cronjobs", "deployments", "jobs", "nodes"]
+                        .contains(&&*state.kinds[place].plural);
                 assert!(form == Form::Table || is_right, "a list of objects");
                 Kind::Other(place)
             }

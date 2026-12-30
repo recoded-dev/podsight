@@ -1,13 +1,9 @@
-use std::{
-    collections::BTreeMap,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, rc::Rc};
 
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     KeyBinding, ParentElement, Render, Role, SharedString, StyleRefinement, Styled, Subscription,
-    Task, Window, actions,
+    Window, actions,
     base::TestSupportExt,
     component::{
         ActiveTheme, Icon, IconName, Sizable, StyledExt,
@@ -24,8 +20,10 @@ use gpui_kit::{
 use podsight_core::{Backend, Cluster, ResourceKind, ResourceRef, WatchState};
 
 use crate::{
-    details_view::{DetailsEvent, DetailsView, what_and_where},
+    details_pane::{DetailsPane, PaneEvent, what_and_where},
+    details_view::DetailsView,
     kind_groups::{KindGroup, group_kinds},
+    kinds::Kinds,
     list_view::{ListEvent, ListView},
     menu::bind_in,
     namespace_list::Namespaces,
@@ -38,6 +36,8 @@ actions!(
         OpenDetails,
         CloseDetails,
         ClearLogs,
+        GoBack,
+        GoForward,
         NextTab,
         PreviousTab,
         Search
@@ -45,9 +45,6 @@ actions!(
 );
 
 const KEY_CONTEXT: &str = "Cluster";
-
-/// How old the list of kinds has to be to ask for it again.
-const KINDS_AGE: Duration = Duration::from_secs(60);
 
 /// Call this after `gpui_kit::init`. With the same context, the last binding
 /// comes first, and the table's own Escape clears the selection.
@@ -64,10 +61,12 @@ pub fn bind_keys(cx: &mut App) {
     // never match.
     bind_in(cx, Some(KEY_CONTEXT), "secondary-}", NextTab);
     bind_in(cx, Some(KEY_CONTEXT), "secondary-{", PreviousTab);
-    // On Linux and Windows, a text field uses the same keys to delete. That
-    // only makes no sense in the details, where nothing can be edited.
+    // A text field uses the same keys to indent, and on Linux and Windows to
+    // delete. That makes no sense in the details, where nothing can be edited.
     for context in [KEY_CONTEXT, "Details > Input"] {
         bind_in(cx, Some(context), "secondary-k", ClearLogs);
+        bind_in(cx, Some(context), "secondary-[", GoBack);
+        bind_in(cx, Some(context), "secondary-]", GoForward);
     }
 }
 
@@ -77,12 +76,7 @@ pub struct ClusterView {
     backend: Rc<Backend>,
     cluster: Cluster,
     namespaces: Entity<NamespacePicker>,
-    /// What the cluster has. Only pods until the cluster answered.
-    kinds: Vec<ResourceKind>,
-    /// Why the other kinds are missing.
-    kinds_problem: Option<SharedString>,
-    kinds_asked: Instant,
-    _discovering: Task<()>,
+    kinds: Entity<Kinds>,
     /// The pages that were opened so far, by the key of their kind. The one
     /// with pods is always there and always current, because the strip with
     /// workspaces shows whether something is wrong.
@@ -95,7 +89,7 @@ pub struct ClusterView {
     front: Option<usize>,
     /// Gets the focus when the user clicks next to everything else.
     focus: FocusHandle,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 struct Page {
@@ -104,7 +98,7 @@ struct Page {
 }
 
 struct Details {
-    view: Entity<DetailsView>,
+    view: Entity<DetailsPane>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -142,6 +136,7 @@ impl ClusterView {
     ) -> Self {
         let chosen = shown.namespaces;
         let namespaces = cx.new(|cx| NamespacePicker::new(&backend, &cluster, chosen, window, cx));
+        let kinds = cx.new(|cx| Kinds::new(backend.clone(), cluster.clone(), cx));
         let mut this = Self {
             _subscriptions: [
                 cx.subscribe_in(
@@ -159,59 +154,42 @@ impl ClusterView {
                         }
                     },
                 ),
-                // Someone may have installed something in the meantime.
                 cx.observe_window_activation(window, |this, window, cx| {
-                    if window.is_window_active() && this.kinds_asked.elapsed() > KINDS_AGE {
-                        this.discover(cx);
+                    if window.is_window_active() {
+                        this.kinds.update(cx, Kinds::ask_if_old);
                     }
                 }),
+                cx.observe(&kinds, |_, _, cx| cx.notify()),
             ],
             backend,
             cluster,
             namespaces,
-            kinds: vec![ResourceKind::pod()],
-            kinds_problem: None,
-            kinds_asked: Instant::now(),
-            _discovering: Task::ready(()),
+            kinds,
             pages: BTreeMap::new(),
             page: ResourceKind::pod().key(),
             tabs: Vec::new(),
             front: None,
             focus: cx.focus_handle(),
         };
-        this.discover(cx);
         this.add_page(&ResourceKind::pod(), window, cx);
         this.bring_page(&shown.kind, window, cx);
         this
-    }
-
-    /// Asks which kinds of resources there are.
-    fn discover(&mut self, cx: &mut Context<Self>) {
-        self.kinds_asked = Instant::now();
-        let kinds = self.backend.discover(&self.cluster);
-        self._discovering = cx.spawn(async move |this, cx| {
-            let kinds = kinds.await;
-            this.update(cx, |this, cx| {
-                match kinds {
-                    Ok(kinds) => {
-                        this.kinds = kinds;
-                        this.kinds_problem = None;
-                    }
-                    // What was there before is still a good guess.
-                    Err(_) if this.kinds.len() > 1 => {}
-                    Err(error) => this.kinds_problem = Some(error.to_string().into()),
-                }
-                cx.notify();
-            })
-            .ok();
-        });
     }
 
     fn add_page(&mut self, kind: &ResourceKind, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| {
             let (backend, cluster) = (self.backend.clone(), self.cluster.clone());
             let namespaces = self.namespaces.clone();
-            ListView::new(kind.clone(), backend, cluster, namespaces, window, cx)
+            let kinds = self.kinds.clone();
+            ListView::new(
+                kind.clone(),
+                backend,
+                cluster,
+                kinds,
+                namespaces,
+                window,
+                cx,
+            )
         });
         let page = Page {
             _subscriptions: [
@@ -276,17 +254,18 @@ impl ClusterView {
         }
     }
 
-    fn add_tab(&mut self, view: Entity<DetailsView>, window: &mut Window, cx: &mut Context<Self>) {
+    fn add_tab(&mut self, view: Entity<DetailsPane>, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.push(Details {
             _subscriptions: [
                 cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
-                    DetailsEvent::Close => {
+                    PaneEvent::Close => {
                         let place = this.tabs.iter().position(|tab| tab.view == *view);
                         if let Some(place) = place {
                             this.close_tab_at(place, window, cx);
                         }
                     }
-                    DetailsEvent::OpenInTab => {}
+                    PaneEvent::OpenInTab => {}
+                    PaneEvent::OpenInBackground(about) => this.open_tab(about, window, cx),
                 }),
                 // A tab shows whether something needs attention.
                 cx.observe(&view, |_, _, cx| cx.notify()),
@@ -298,12 +277,14 @@ impl ClusterView {
     /// The panel's view becomes the tab, so everything in it stays as it was.
     fn move_to_tab(
         &mut self,
-        view: &Entity<DetailsView>,
+        view: &Entity<DetailsPane>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let about = view.read(cx).about().clone();
-        let place = self.tab_of(&about, cx).unwrap_or_else(|| {
+        let pane = view.read(cx);
+        // Another tab for the same thing doesn't have the way that led here.
+        let place = (!pane.has_history()).then(|| self.tab_of(pane.about(cx), cx));
+        let place = place.flatten().unwrap_or_else(|| {
             self.add_tab(view.clone(), window, cx);
             self.tabs.len() - 1
         });
@@ -314,7 +295,8 @@ impl ClusterView {
     fn open_tab(&mut self, about: &ResourceRef, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab_of(about, cx).is_none() {
             let view = cx.new(|cx| {
-                DetailsView::new(&self.backend, &self.cluster, about.clone(), window, cx)
+                let (backend, cluster) = (&self.backend, &self.cluster);
+                DetailsPane::new(backend, cluster, &self.kinds, about.clone(), window, cx)
             });
             self.add_tab(view, window, cx);
             cx.notify();
@@ -323,14 +305,14 @@ impl ClusterView {
 
     fn tab_of(&self, about: &ResourceRef, cx: &App) -> Option<usize> {
         let mut tabs = self.tabs.iter();
-        tabs.position(|tab| tab.view.read(cx).about() == about)
+        tabs.position(|tab| tab.view.read(cx).about(cx) == about)
     }
 
     fn show_tab(&mut self, place: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.front = place.filter(|place| *place < self.tabs.len());
         self.page().clone().update(cx, |page, _| page.leave());
         if let Some(place) = self.front {
-            self.tabs[place].view.update(cx, DetailsView::become_tab);
+            self.tabs[place].view.update(cx, DetailsPane::become_tab);
         }
         self.focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -340,6 +322,7 @@ impl ClusterView {
     fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = self.visible_details(cx).cloned();
         let view = view.filter(|view| self.front.is_some() || view.read(cx).has_focus(window, cx));
+        let view = view.map(|pane| pane.read(cx).view().clone());
         if view.is_some_and(|view| view.update(cx, DetailsView::search)) {
             return;
         }
@@ -351,7 +334,7 @@ impl ClusterView {
     }
 
     /// The details that the user looks at, in a tab or next to the list.
-    fn visible_details<'a>(&'a self, cx: &'a App) -> Option<&'a Entity<DetailsView>> {
+    fn visible_details<'a>(&'a self, cx: &'a App) -> Option<&'a Entity<DetailsPane>> {
         match self.front {
             Some(place) => self.tabs.get(place).map(|tab| &tab.view),
             None => self.page().read(cx).details(),
@@ -389,8 +372,8 @@ impl ClusterView {
     fn tab_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let tabs = self.tabs.iter().enumerate().map(|(place, tab)| {
             let view = tab.view.read(cx);
-            let needs_attention = view.needs_attention();
-            let about = view.about();
+            let needs_attention = view.view().read(cx).needs_attention();
+            let about = view.about(cx);
             let name = SharedString::from(about.name.clone());
             // A Deployment and its Service often have the same name.
             let kind = &about.kind;
@@ -465,7 +448,7 @@ impl ClusterView {
 
     fn status(&self, cx: &App) -> (SharedString, IconName) {
         let state = match self.front {
-            Some(place) => self.tabs[place].view.read(cx).state(),
+            Some(place) => self.tabs[place].view.read(cx).state(cx),
             None => self.page().read(cx).state(),
         };
         match state {
@@ -479,6 +462,7 @@ impl ClusterView {
 
     fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let context = self.cluster_name();
+        let kinds = self.kinds.read(cx);
         Sidebar::new("sidebar")
             .collapsible(SidebarCollapsible::None)
             // Fits PersistentVolumeClaims.
@@ -514,12 +498,12 @@ impl ClusterView {
             )
             .child(
                 SidebarMenu::new().children(
-                    group_kinds(&self.kinds)
+                    group_kinds(kinds.all())
                         .into_iter()
                         .map(|group| self.sidebar_group(group, true, cx)),
                 ),
             )
-            .when_some(self.kinds_problem.clone(), |sidebar, problem| {
+            .when_some(kinds.problem().cloned(), |sidebar, problem| {
                 sidebar.footer(
                     div()
                         .v_flex()
@@ -538,7 +522,9 @@ impl ClusterView {
                                 .outline()
                                 .small()
                                 .label("Try again")
-                                .on_click(cx.listener(|this, _, _, cx| this.discover(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.kinds.update(cx, Kinds::ask);
+                                })),
                         ),
                 )
             })
@@ -604,10 +590,23 @@ impl Render for ClusterView {
             }))
             .on_action(cx.listener(|this, _: &Search, window, cx| this.search(window, cx)))
             .on_action(cx.listener(|this, _: &ClearLogs, window, cx| {
-                let view = this.visible_details(cx).cloned();
+                let view = this.visible_details(cx);
+                let view = view.map(|pane| pane.read(cx).view().clone());
                 if !view.is_some_and(|view| view.update(cx, |view, cx| view.clear_logs(window, cx)))
                 {
                     cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &GoBack, window, cx| {
+                match this.visible_details(cx).cloned() {
+                    Some(pane) => pane.update(cx, |pane, cx| pane.go_back(window, cx)),
+                    None => cx.propagate(),
+                }
+            }))
+            .on_action(cx.listener(|this, _: &GoForward, window, cx| {
+                match this.visible_details(cx).cloned() {
+                    Some(pane) => pane.update(cx, |pane, cx| pane.go_forward(window, cx)),
+                    None => cx.propagate(),
                 }
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(1, window, cx)))

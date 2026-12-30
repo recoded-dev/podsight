@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{AnyWindowHandle, ElementId, TestAppContext, test::TestWindowExt};
 use support::{
-    click, contexts,
+    click, click_label, contexts,
     fake_cluster::{CRASHING, FakeCluster, RUNNING},
     label, open, press, wait_for_label, with_window,
 };
@@ -51,33 +51,6 @@ fn start() -> FakeCluster {
     server.put("widgets", "shop", "gear", r#""gear",9,"red","5h""#);
     server.put("widgets", "blog", "bolt", r#""bolt",12,"red","5h""#);
     server
-}
-
-/// The sidebar has no ids of its own, so this goes by what it says.
-fn click_label(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        cx.run_until_parked();
-        let is_done = with_window(cx, window, |window, cx| {
-            let mut sidebar = window.within("sidebar");
-            let found = sidebar
-                .elements()
-                .into_iter()
-                .find(|it| it.label() == Some(text));
-            if let Some(found) = &found {
-                let id = found.path().last().expect("an id").clone();
-                let parent = found.path()[found.path().len() - 2].clone();
-                sidebar.within(parent).click(id, cx);
-            }
-            found.is_some()
-        });
-        if is_done {
-            cx.run_until_parked();
-            return;
-        }
-        assert!(Instant::now() < deadline, "no {text:?} in the sidebar");
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }
 
 fn copy_yaml(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {

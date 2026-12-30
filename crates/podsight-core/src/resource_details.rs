@@ -5,7 +5,9 @@ use std::{sync::Arc, time::SystemTime};
 use k8s_openapi::serde_json::Value;
 
 use crate::{
-    Content, Explanation, PodFilter, PodRow, ResourceKind, ResourceRow, manifest::LAST_APPLIED,
+    Content, Explanation, Link, PodFilter, PodRow, ResourceKind, ResourceRow,
+    links::{makers, mentions},
+    manifest::LAST_APPLIED,
     table::TableRow,
 };
 
@@ -21,8 +23,10 @@ pub struct ResourceDetails {
     pub row: ResourceRow,
     /// Differs from that of an earlier resource with the same name.
     pub uid: String,
-    /// What created it, such as `Deployment web`.
-    pub owner: Option<String>,
+    /// What created it, if it wasn't someone.
+    pub makers: Vec<Link>,
+    /// Others that it is about, with what to call that.
+    pub mentions: Vec<(&'static str, Link)>,
     pub labels: Vec<(String, String)>,
     pub annotations: Vec<(String, String)>,
     pub conditions: Vec<Condition>,
@@ -45,18 +49,11 @@ pub struct Condition {
 impl ResourceDetails {
     pub(crate) fn new(row: &TableRow, kind: &ResourceKind) -> Self {
         let object = &row.object;
-        let owners = object.pointer("/metadata/ownerReferences");
-        let owners = owners.and_then(Value::as_array);
-        let owner = owners.into_iter().flatten().find(|owner| {
-            let is_controller = owner.get("controller").and_then(Value::as_bool);
-            is_controller == Some(true)
-        });
         Self {
             row: ResourceRow::new(row, kind),
             uid: row.metadata("uid").unwrap_or_default().to_owned(),
-            owner: owner.and_then(|owner| {
-                Some(format!("{} {}", text(owner, "kind")?, text(owner, "name")?))
-            }),
+            makers: makers(object),
+            mentions: mentions(kind, object),
             labels: texts(object.pointer("/metadata/labels")),
             annotations: texts(object.pointer("/metadata/annotations"))
                 .into_iter()
@@ -162,7 +159,8 @@ mod tests {
             ] },
         });
         let details = ResourceDetails::new(&table::row(&[("Size", 3.into())], object), &kind());
-        assert_eq!(details.owner.as_deref(), Some("Machine big"));
+        assert_eq!(details.makers.len(), 1);
+        assert_eq!(details.makers[0].name, "big");
         let label = |name: &str, value: &str| (name.to_owned(), value.to_owned());
         assert_eq!(details.labels, [label("a", "1"), label("b", "2")]);
         assert_eq!(details.annotations.len(), 1);

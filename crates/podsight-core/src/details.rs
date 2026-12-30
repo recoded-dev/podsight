@@ -5,7 +5,8 @@ use k8s_openapi::api::core::v1::{
 };
 
 use crate::{
-    Health, PodRow,
+    Health, Link, PodRow,
+    links::{makers_of_pod, needs_of_pod},
     pods::{exit_reason, system_time, waiting_reason},
     usage::quantity,
 };
@@ -20,8 +21,10 @@ pub struct PodDetails {
     /// Differs from that of an earlier pod with the same name.
     pub uid: String,
     pub ip: Option<String>,
-    /// What created the pod, such as `ReplicaSet web-7d9f`.
-    pub owner: Option<String>,
+    /// What created the pod, such as a Deployment and then its ReplicaSet.
+    pub makers: Vec<Link>,
+    /// The ConfigMaps, Secrets and storage that it uses.
+    pub needs: Vec<Link>,
     /// In the order in which they start.
     pub containers: Vec<Container>,
     pub conditions: Vec<PodCondition>,
@@ -101,13 +104,12 @@ pub struct PodCondition {
 impl PodDetails {
     pub(crate) fn new(pod: &Pod) -> Self {
         let status = pod.status.clone().unwrap_or_default();
-        let owners = pod.metadata.owner_references.iter().flatten();
-        let owner = owners.clone().find(|owner| owner.controller == Some(true));
         Self {
             row: PodRow::new(pod),
             uid: pod.metadata.uid.clone().unwrap_or_default(),
             ip: status.pod_ip.clone().filter(|ip| !ip.is_empty()),
-            owner: owner.map(|owner| format!("{} {}", owner.kind, owner.name)),
+            makers: makers_of_pod(pod),
+            needs: needs_of_pod(pod),
             containers: containers(pod, &status),
             conditions: conditions(&status),
             message: status.message.filter(|message| !message.is_empty()),
@@ -342,7 +344,7 @@ mod tests {
             },
         }));
 
-        assert_eq!(details.owner.as_deref(), Some("ReplicaSet web-7d"));
+        assert_eq!(details.makers[0].name, "web-7d");
         let shown: Vec<_> = details
             .containers
             .iter()

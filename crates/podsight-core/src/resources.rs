@@ -24,6 +24,8 @@ pub struct ResourceRow {
     /// What the cells are about. Shared by all rows of a list.
     pub columns: Arc<[TableColumn]>,
     pub cells: Vec<Cell>,
+    /// The `uid` of what created it.
+    owner: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,7 +68,12 @@ impl ResourceRow {
                 .map(|(cell, column)| Cell::new(cell, column, now))
                 .collect(),
             columns: row.columns.clone(),
+            owner: owner(&row.object).map(str::to_owned),
         }
+    }
+
+    pub fn is_made_by(&self, uid: &str) -> bool {
+        self.owner.as_deref() == Some(uid)
     }
 
     pub fn health(&self, now: SystemTime) -> Option<Health> {
@@ -77,6 +84,12 @@ impl ResourceRow {
     pub fn age(&self, now: SystemTime) -> Option<String> {
         Some(age(self.created?, now))
     }
+}
+
+fn owner(object: &Value) -> Option<&str> {
+    let owners = object.pointer("/metadata/ownerReferences")?.as_array()?;
+    let is_controller = |owner: &&Value| owner.get("controller") == Some(&Value::Bool(true));
+    owners.iter().find(is_controller)?.get("uid")?.as_str()
 }
 
 pub(crate) fn time(text: &str) -> Option<SystemTime> {

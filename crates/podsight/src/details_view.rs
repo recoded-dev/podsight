@@ -1,14 +1,12 @@
-use std::{collections::BTreeSet, rc::Rc, sync::Arc, time::SystemTime};
+use std::{cmp::Reverse, collections::BTreeSet, rc::Rc, sync::Arc, time::SystemTime};
 
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, Role, ScrollHandle, SharedString, Styled, Task, Window,
+    ParentElement, Render, Role, ScrollHandle, SharedString, Styled, Subscription, Task, Window,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
+        ActiveTheme, Icon, IconName, StyledExt,
         alert::Alert,
-        button::{Button, ButtonVariants},
-        label::Label,
         scroll::ScrollableElement,
         tab::{Tab, TabBar},
     },
@@ -22,7 +20,7 @@ use podsight_core::{
 };
 
 use crate::{
-    event_row::event_row, log_view::LogView, overview::section, text::LINE_HEIGHT,
+    event_row::event_row, kinds::Kinds, log_view::LogView, overview::section, text::LINE_HEIGHT,
     yaml_view::YamlView,
 };
 
@@ -57,6 +55,8 @@ impl Page {
 pub struct DetailsView {
     backend: Rc<Backend>,
     cluster: Cluster,
+    /// To know where links lead.
+    pub(crate) kinds: Entity<Kinds>,
     about: ResourceRef,
     /// The last known ones, also after it was deleted.
     details: Option<Details>,
@@ -66,6 +66,8 @@ pub struct DetailsView {
     pub(crate) events: Option<Related<PodEvent, String>>,
     /// Those that a Service, a workload or a node is about.
     pub(crate) pods: Option<Related<PodRow, PodFilter>>,
+    /// Those that a CronJob made, the last one first.
+    pub(crate) jobs: Option<Related<ResourceRow, String>>,
     /// To see whether those of an Ingress exist.
     pub(crate) services: Option<Related<ResourceRow>>,
     /// The values of a Secret that the user wants to see.
@@ -78,10 +80,9 @@ pub struct DetailsView {
     yaml: Option<Entity<YamlView>>,
     scroll: ScrollHandle,
     focus: FocusHandle,
-    /// A tab has its own button to close it.
-    is_tab: bool,
     _watching: Task<()>,
     _measuring: Option<Task<()>>,
+    _kinds_changed: Subscription,
 }
 
 enum Details {
@@ -145,18 +146,20 @@ impl<T: Send + Sync + 'static, About> Related<T, About> {
     }
 }
 
-pub enum DetailsEvent {
-    Close,
-    /// Give it the whole page.
-    OpenInTab,
+/// The user clicked on a link to another resource.
+pub struct Follow {
+    pub to: ResourceRef,
+    /// Without showing it.
+    pub in_tab: bool,
 }
 
-impl EventEmitter<DetailsEvent> for DetailsView {}
+impl EventEmitter<Follow> for DetailsView {}
 
 impl DetailsView {
     pub fn new(
         backend: &Rc<Backend>,
         cluster: &Cluster,
+        kinds: &Entity<Kinds>,
         about: ResourceRef,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -183,12 +186,14 @@ impl DetailsView {
         Self {
             backend: backend.clone(),
             cluster: cluster.clone(),
+            kinds: kinds.clone(),
             about,
             details: None,
             is_deleted: false,
             state: WatchState::Loading,
             events: None,
             pods: None,
+            jobs: None,
             services: None,
             revealed: BTreeSet::new(),
             usage: WatchedList {
@@ -200,9 +205,9 @@ impl DetailsView {
             yaml: None,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
-            is_tab: false,
             _watching: watching,
             _measuring: measuring,
+            _kinds_changed: cx.observe(kinds, |_, _, cx| cx.notify()),
         }
     }
 
@@ -237,6 +242,9 @@ impl DetailsView {
             }
             if let Details::Other(other) = &details {
                 self.watch_pods(other.pods.as_ref(), cx);
+                if self.about.kind.key() == "cronjobs.batch" {
+                    self.watch_jobs(&other.uid, cx);
+                }
                 if matches!(other.content, Some(Content::Ingress(_))) {
                     self.watch_services(cx);
                 }
@@ -250,9 +258,8 @@ impl DetailsView {
         &self.about
     }
 
-    pub fn become_tab(&mut self, cx: &mut Context<Self>) {
-        self.is_tab = true;
-        cx.notify();
+    pub fn page(&self) -> Page {
+        self.page
     }
 
     pub fn state(&self) -> &WatchState {
@@ -270,15 +277,12 @@ impl DetailsView {
         !self.is_deleted && needs_attention
     }
 
-    pub(crate) fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+    /// Switches between the pages of the same resource.
+    pub fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != page {
             self.page = page;
             self.show_page(window, cx);
         }
-    }
-
-    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
-        self.focus.contains_focused(window, cx)
     }
 
     /// Starts to search in the page on screen. Returns whether that is possible.
@@ -375,6 +379,24 @@ impl DetailsView {
         });
     }
 
+    fn watch_jobs(&mut self, uid: &str, cx: &Context<Self>) {
+        if self.jobs.as_ref().is_some_and(|it| it.about == uid) {
+            return;
+        }
+        let namespace = Some(&*self.about.namespace);
+        let watch = self
+            .backend
+            .watch_resources(&self.cluster, &ResourceKind::job(), namespace);
+        let change = |this: &mut Self, mut list: WatchedList<ResourceRow>| {
+            if let Some(jobs) = &mut this.jobs {
+                list.items.retain(|job| job.is_made_by(&jobs.about));
+                list.items.sort_by_key(|job| Reverse(job.created));
+                jobs.list = list;
+            }
+        };
+        self.jobs = Some(Related::new(uid.to_owned(), watch, change, cx));
+    }
+
     fn watch_services(&mut self, cx: &Context<Self>) {
         if self.services.is_some() {
             return;
@@ -402,73 +424,6 @@ impl DetailsView {
         };
         let entry = entries.iter().find(|entry| entry.name == name)?;
         entry.text().map(str::to_owned)
-    }
-
-    fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        div()
-            .h_flex()
-            .flex_shrink_0()
-            .gap_2()
-            .px_3()
-            .pt_2()
-            .pb_1()
-            .child(div().h_flex().flex_shrink_0().self_start().children([
-                // There is nothing to go back to until resources link to each
-                // other. Showing them keeps the header the same after that.
-                arrow("go-back", IconName::ArrowLeft, "Back"),
-                arrow("go-forward", IconName::ArrowRight, "Forward"),
-            ]))
-            .child(
-                div()
-                    .v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        // The end of a name is often what tells it apart,
-                        // so show all of it.
-                        div()
-                            .id("details-of")
-                            .role(Role::Heading)
-                            .test_support()
-                            .aria_label(self.about.name.clone())
-                            .font_semibold()
-                            .child(Label::new(self.about.name.clone()).selectable(true)),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(what_and_where(&self.about)),
-                    ),
-            )
-            .when(!self.is_tab, |header| {
-                header.child(
-                    div()
-                        .h_flex()
-                        .flex_shrink_0()
-                        .self_start()
-                        .child(
-                            Button::new("open-in-tab")
-                                .ghost()
-                                .small()
-                                .icon(IconName::Maximize)
-                                .accessibility_label("Open in tab")
-                                .tooltip("Open in tab")
-                                .on_click(
-                                    cx.listener(|_, _, _, cx| cx.emit(DetailsEvent::OpenInTab)),
-                                ),
-                        )
-                        .child(
-                            Button::new("close-details")
-                                .ghost()
-                                .small()
-                                .icon(IconName::Close)
-                                .accessibility_label("Close details")
-                                .tooltip("Close details")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(DetailsEvent::Close))),
-                        ),
-                )
-            })
     }
 
     /// Says when the details can't be trusted.
@@ -571,16 +526,6 @@ impl DetailsView {
     }
 }
 
-/// For under the name: `Pod in namespace shop`.
-pub fn what_and_where(about: &ResourceRef) -> SharedString {
-    let kind = &about.kind.name;
-    if about.kind.is_namespaced {
-        format!("{kind} in namespace {}", about.namespace).into()
-    } else {
-        kind.clone().into()
-    }
-}
-
 /// Keeps the details up to date, as long as the task exists.
 fn follow<T: Send + Sync + 'static>(
     mut watch: Watch<T>,
@@ -599,16 +544,6 @@ fn follow<T: Send + Sync + 'static>(
             }
         }
     })
-}
-
-fn arrow(id: &'static str, icon: IconName, name: &'static str) -> Button {
-    Button::new(id)
-        .ghost()
-        .small()
-        .icon(icon)
-        .accessibility_label(name)
-        .tooltip(name)
-        .disabled(true)
 }
 
 impl Focusable for DetailsView {
@@ -636,12 +571,10 @@ impl Render for DetailsView {
             None => div().child(self.overview_page(is_loading, cx)),
         };
         div()
-            .id("details")
-            .key_context("Details")
+            .id("details-pages")
             .track_focus(&self.focus)
             .v_flex()
             .size_full()
-            .child(self.header(cx))
             .child(self.page_bar(cx))
             .child(page.flex_1().min_h_0())
     }

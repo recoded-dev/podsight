@@ -24,8 +24,9 @@ use podsight_core::{
 };
 
 use crate::{
-    details_view::{DetailsEvent, DetailsView},
+    details_pane::{DetailsPane, PaneEvent},
     item::Item,
+    kinds::Kinds,
     namespace_picker::NamespacePicker,
     resource_table::{Clicked, Grouping, ResourceTable, Sorted},
     text::upper,
@@ -39,6 +40,7 @@ pub struct ListView {
     kind: ResourceKind,
     backend: Rc<Backend>,
     cluster: Cluster,
+    kinds: Entity<Kinds>,
     namespaces: Entity<NamespacePicker>,
     /// The items in each chosen namespace, or in all of them under `None`.
     watched: BTreeMap<Option<String>, Watched>,
@@ -48,7 +50,7 @@ pub struct ListView {
     count: Option<usize>,
     filter: Entity<InputState>,
     /// The table row selected last, to know which way the selection moves.
-    selected: usize,
+    selected_row: usize,
     table: Entity<TableState<ResourceTable>>,
     has_resized_columns: bool,
     /// The item in the panel next to the list.
@@ -62,7 +64,10 @@ pub struct ListView {
 }
 
 struct Details {
-    view: Entity<DetailsView>,
+    /// The row that it was opened for. The user may have followed a link to
+    /// something else since.
+    row: ResourceRef,
+    view: Entity<DetailsPane>,
     _events: Subscription,
 }
 
@@ -78,7 +83,7 @@ struct Watched {
 
 pub enum ListEvent {
     /// Move these details from the panel to a tab, and show it.
-    MoveToTab(Entity<DetailsView>),
+    MoveToTab(Entity<DetailsPane>),
     /// Open a tab without showing it.
     OpenInBackground(ResourceRef),
     /// Connect to the cluster again.
@@ -92,6 +97,7 @@ impl ListView {
         kind: ResourceKind,
         backend: Rc<Backend>,
         cluster: Cluster,
+        kinds: Entity<Kinds>,
         namespaces: Entity<NamespacePicker>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -126,7 +132,8 @@ impl ListView {
                         this.skip_heading(*row, cx);
                         // The panel follows the arrow keys, but only a click or
                         // Enter opens it.
-                        if this.details.is_some() {
+                        let row = this.details.as_ref().map(|details| details.row.clone());
+                        if row.is_some() && row != this.selected(cx) {
                             this.open_selected(window, cx);
                         }
                     }
@@ -156,12 +163,13 @@ impl ListView {
             kind,
             backend,
             cluster,
+            kinds,
             namespaces,
             watched: BTreeMap::new(),
             state: WatchState::Loading,
             count: None,
             filter,
-            selected: 0,
+            selected_row: 0,
             table,
             has_resized_columns: false,
             details: None,
@@ -193,7 +201,7 @@ impl ListView {
     }
 
     /// The details next to the list.
-    pub fn details(&self) -> Option<&Entity<DetailsView>> {
+    pub fn details(&self) -> Option<&Entity<DetailsPane>> {
         self.details.as_ref().map(|details| &details.view)
     }
 
@@ -352,7 +360,11 @@ impl ListView {
             // Keeps the same pod selected, also when its row moved.
             table.refresh(cx);
         });
-        self.selected = self.table.read(cx).selected_row().unwrap_or(self.selected);
+        self.selected_row = self
+            .table
+            .read(cx)
+            .selected_row()
+            .unwrap_or(self.selected_row);
         cx.notify();
     }
 
@@ -408,7 +420,7 @@ impl ListView {
     fn skip_heading(&mut self, row: usize, cx: &mut Context<Self>) {
         if self.table.read(cx).delegate().is_heading(row) {
             // The first row is always a heading, so there is nothing above it.
-            let next = if row < self.selected && row > 0 {
+            let next = if row < self.selected_row && row > 0 {
                 row - 1
             } else {
                 row + 1
@@ -416,14 +428,14 @@ impl ListView {
             self.table
                 .update(cx, |table, cx| table.set_selected_row(next, cx));
         } else {
-            self.selected = row;
+            self.selected_row = row;
         }
     }
 
     /// Shows the details in the panel next to the list.
     fn open(&mut self, about: ResourceRef, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.details.as_ref();
-        if open.is_some_and(|details| *details.view.read(cx).about() == about) {
+        if open.is_some_and(|details| *details.view.read(cx).about(cx) == about) {
             return;
         }
         self.details = Some(self.details_of(about, window, cx));
@@ -436,12 +448,20 @@ impl ListView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Details {
-        let view = cx.new(|cx| DetailsView::new(&self.backend, &self.cluster, about, window, cx));
+        let row = about.clone();
+        let view = cx.new(|cx| {
+            let (backend, cluster) = (&self.backend, &self.cluster);
+            DetailsPane::new(backend, cluster, &self.kinds, about, window, cx)
+        });
         Details {
             _events: cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
-                DetailsEvent::Close => this.close(window, cx),
-                DetailsEvent::OpenInTab => this.move_to_tab(cx),
+                PaneEvent::Close => this.close(window, cx),
+                PaneEvent::OpenInTab => this.move_to_tab(cx),
+                PaneEvent::OpenInBackground(about) => {
+                    cx.emit(ListEvent::OpenInBackground(about.clone()));
+                }
             }),
+            row,
             view,
         }
     }
@@ -462,12 +482,15 @@ impl ListView {
     }
 
     pub fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let table = self.table.read(cx);
-        let row = table.selected_row();
-        let item = row.and_then(|row| table.delegate().item(row));
-        if let Some(about) = item.map(|item| item.reference(&self.kind)) {
+        if let Some(about) = self.selected(cx) {
             self.open(about, window, cx);
         }
+    }
+
+    fn selected(&self, cx: &App) -> Option<ResourceRef> {
+        let table = self.table.read(cx);
+        let item = table.delegate().item(table.selected_row()?)?;
+        Some(item.reference(&self.kind))
     }
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {

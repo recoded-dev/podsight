@@ -10,8 +10,8 @@ use gpui_kit::{
     prelude::*,
 };
 use podsight_core::{
-    Container, ContainerRole, ContainerState, Limits, PodCondition, PodDetails, Usage, WatchState,
-    explain,
+    Container, ContainerRole, ContainerState, Limits, Link, PodCondition, PodDetails, Usage,
+    WatchState, explain,
 };
 
 use crate::{
@@ -58,11 +58,14 @@ impl DetailsView {
         let pod = &details.row;
         let now = SystemTime::now();
         let age = pod.age(now).map(|age| format!("{age} ago"));
-        let facts = [
-            ("Node", pod.node.clone()),
-            ("Created", age),
-            ("Created by", details.owner.clone()),
-            ("IP address", details.ip.clone()),
+        let facts = [("Created", age), ("IP address", details.ip.clone())];
+        let links = [
+            (
+                "Node",
+                pod.node.iter().map(|node| Link::node(node)).collect(),
+            ),
+            ("Created by", details.makers.clone()),
+            ("Uses", details.needs.clone()),
         ];
         // Events can change the explanation, so wait until they are there.
         let events = self.events.as_ref().map(|events| &events.list);
@@ -101,7 +104,13 @@ impl DetailsView {
                     .children(facts.into_iter().filter_map(|(name, value)| {
                         let value = text(name, value?);
                         Some(fact(name, value, cx))
-                    })),
+                    }))
+                    .children(
+                        links
+                            .into_iter()
+                            .filter(|(_, links)| !links.is_empty())
+                            .map(|(name, links)| self.link_fact(name, &links, cx)),
+                    ),
             )
             .child(section("Containers", cx).children({
                 let containers = details.containers.iter();

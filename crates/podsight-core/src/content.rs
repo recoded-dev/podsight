@@ -9,7 +9,7 @@ use std::{
 
 use k8s_openapi::{ByteString, serde_json::Value};
 
-use crate::{Explanation, Health, PodRow, ResourceKind, ResourceRow};
+use crate::{Explanation, Health, PodRow, ResourceKind, ResourceRef, ResourceRow};
 
 /// How long a cloud may take to make a load balancer.
 const LOAD_BALANCER: Duration = Duration::from_secs(5 * 60);
@@ -252,8 +252,8 @@ pub struct Route {
     /// Such as `https://shop.example.com/cart`.
     pub address: String,
     pub is_exact: bool,
-    pub service: Option<String>,
-    /// Such as `web, port 80`.
+    pub service: Option<ResourceRef>,
+    /// The port of the Service, or the name of something else.
     pub target: String,
 }
 
@@ -263,6 +263,8 @@ impl Ingress {
             let list = value.pointer(path).and_then(Value::as_array);
             list.cloned().unwrap_or_default()
         };
+        let namespace = object.pointer("/metadata/namespace");
+        let namespace = namespace.and_then(Value::as_str).unwrap_or_default();
         let encrypted = list(object, "/spec/tls");
         let encrypted: Vec<_> = encrypted.iter().flat_map(|it| list(it, "/hosts")).collect();
         let mut routes = Vec::new();
@@ -274,7 +276,7 @@ impl Ingress {
             };
             let host = host.map_or("any host".to_owned(), |host| format!("{scheme}://{host}"));
             for path in list(&rule, "/http/paths") {
-                let (service, target) = backend(path.get("backend"));
+                let (service, target) = backend(path.get("backend"), namespace);
                 let place = path.get("path").and_then(Value::as_str).unwrap_or("/");
                 routes.push(Route {
                     address: format!("{host}{place}"),
@@ -285,7 +287,7 @@ impl Ingress {
             }
         }
         if let Some(other) = object.pointer("/spec/defaultBackend") {
-            let (service, target) = backend(Some(other));
+            let (service, target) = backend(Some(other), namespace);
             routes.push(Route {
                 address: "Everything else".to_owned(),
                 is_exact: false,
@@ -299,13 +301,13 @@ impl Ingress {
     /// Whether the Service that a request is sent to is not there.
     pub fn is_missing(route: &Route, services: &[Arc<ResourceRow>]) -> bool {
         let service = route.service.as_ref();
-        service.is_some_and(|name| services.iter().all(|service| service.name != *name))
+        service.is_some_and(|service| services.iter().all(|other| other.name != service.name))
     }
 
     pub(crate) fn explain(&self, services: &[Arc<ResourceRow>]) -> Option<Explanation> {
         let mut routes = self.routes.iter();
         let route = routes.find(|route| Self::is_missing(route, services))?;
-        let name = route.service.as_deref()?;
+        let name = &route.service.as_ref()?.name;
         Some(Explanation {
             title: format!("The Service “{name}” does not exist"),
             cause: format!(
@@ -326,16 +328,17 @@ fn lower_first(text: &str) -> String {
     first.into_iter().chain(letters).collect()
 }
 
-/// The name of the Service, if it is one, and what to call it.
-fn backend(backend: Option<&Value>) -> (Option<String>, String) {
+/// The Service, if it is one, and what else there is to say.
+fn backend(backend: Option<&Value>, namespace: &str) -> (Option<ResourceRef>, String) {
     let text = |path: &str| {
         let value = backend?.pointer(path)?;
         Some(plain(value))
     };
     if let Some(name) = text("/service/name") {
         let port = text("/service/port/number").or_else(|| text("/service/port/name"));
-        let target = port.map_or(name.clone(), |port| format!("{name}, port {port}"));
-        return (Some(name), target);
+        let service = ResourceRef::new(ResourceKind::service(), namespace, &name);
+        let target = port.map_or(String::new(), |port| format!("port {port}"));
+        return (Some(service), target);
     }
     let other = [text("/resource/kind"), text("/resource/name")];
     let other: Vec<_> = other.into_iter().flatten().collect();
@@ -526,14 +529,18 @@ mod tests {
         let routes = &ingress.routes;
         let shown: Vec<_> = routes
             .iter()
-            .map(|it| (&*it.address, &*it.target))
+            .map(|it| {
+                let service = it.service.as_ref().expect("a Service");
+                (&*it.address, &*service.name)
+            })
             .collect();
+        assert_eq!(routes[0].target, "port 80");
         assert_eq!(
             shown,
             [
-                ("https://shop.example.com/", "web, port 80"),
-                ("https://shop.example.com/old", "gone, port 80"),
-                ("Everything else", "web, port 80"),
+                ("https://shop.example.com/", "web"),
+                ("https://shop.example.com/old", "gone"),
+                ("Everything else", "web"),
             ]
         );
         let object = json!({ "metadata": { "name": "web" } });

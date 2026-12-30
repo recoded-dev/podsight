@@ -1,0 +1,371 @@
+use std::rc::Rc;
+
+use gpui_kit::{
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    ParentElement, Render, Role, SharedString, Styled, Subscription, Window,
+    base::TestSupportExt,
+    component::{
+        ActiveTheme, Disableable, IconName, Sizable, StyledExt,
+        breadcrumb::{Breadcrumb, BreadcrumbItem},
+        button::{Button, ButtonVariants},
+        label::Label,
+    },
+    div,
+    prelude::*,
+    rems,
+};
+use podsight_core::{Backend, Cluster, ResourceKind, ResourceRef, WatchState};
+
+use crate::{
+    details_view::{DetailsView, Follow, Page},
+    kinds::Kinds,
+};
+
+/// How many steps in each direction stay as they were. Every one of them keeps
+/// asking the cluster for changes, so those further away are loaded again.
+const KEPT: usize = 5;
+/// How many earlier steps the path shows. The arrow goes back to the others.
+const SHOWN: usize = 3;
+
+/// Details of a resource, and of those that the user came from by following
+/// links. Works like a tab of a browser.
+pub struct DetailsPane {
+    backend: Rc<Backend>,
+    cluster: Cluster,
+    kinds: Entity<Kinds>,
+    /// The first one was opened first.
+    behind: Vec<Step>,
+    current: Loaded,
+    /// The last one is the next.
+    ahead: Vec<Step>,
+    /// A tab has its own button to close it.
+    is_tab: bool,
+    /// Around everything, also the arrows.
+    focus: FocusHandle,
+}
+
+struct Step {
+    about: ResourceRef,
+    /// The page to open when it is loaded again.
+    page: Page,
+    loaded: Option<Loaded>,
+}
+
+struct Loaded {
+    view: Entity<DetailsView>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl Loaded {
+    fn into_step(self, cx: &App) -> Step {
+        let view = self.view.read(cx);
+        Step {
+            about: view.about().clone(),
+            page: view.page(),
+            loaded: Some(self),
+        }
+    }
+}
+
+pub enum PaneEvent {
+    Close,
+    /// Give it the whole page.
+    OpenInTab,
+    /// Open a tab with something else, without showing it.
+    OpenInBackground(ResourceRef),
+}
+
+impl EventEmitter<PaneEvent> for DetailsPane {}
+
+impl DetailsPane {
+    pub fn new(
+        backend: &Rc<Backend>,
+        cluster: &Cluster,
+        kinds: &Entity<Kinds>,
+        about: ResourceRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            current: load(backend, cluster, kinds, about, window, cx),
+            backend: backend.clone(),
+            cluster: cluster.clone(),
+            kinds: kinds.clone(),
+            behind: Vec::new(),
+            ahead: Vec::new(),
+            is_tab: false,
+            focus: cx.focus_handle(),
+        }
+    }
+
+    /// The details on screen.
+    pub fn view(&self) -> &Entity<DetailsView> {
+        &self.current.view
+    }
+
+    pub fn about<'a>(&self, cx: &'a App) -> &'a ResourceRef {
+        self.view().read(cx).about()
+    }
+
+    pub fn state<'a>(&self, cx: &'a App) -> &'a WatchState {
+        self.view().read(cx).state()
+    }
+
+    /// Whether the arrows lead anywhere.
+    pub fn has_history(&self) -> bool {
+        !self.behind.is_empty() || !self.ahead.is_empty()
+    }
+
+    pub fn become_tab(&mut self, cx: &mut Context<Self>) {
+        self.is_tab = true;
+        cx.notify();
+    }
+
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
+    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(place) = self.behind.len().checked_sub(1) {
+            self.go_back_to(place, window, cx);
+        }
+    }
+
+    fn go_back_to(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if place >= self.behind.len() {
+            return;
+        }
+        let mut passed = self.behind.split_off(place);
+        let step = passed.remove(0);
+        let left = self.replace(step, window, cx);
+        self.ahead.push(left);
+        self.ahead.extend(passed.into_iter().rev());
+        self.forget_far_ones();
+    }
+
+    pub fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(step) = self.ahead.pop() {
+            let left = self.replace(step, window, cx);
+            self.behind.push(left);
+            self.forget_far_ones();
+        }
+    }
+
+    fn follow(&mut self, about: ResourceRef, window: &mut Window, cx: &mut Context<Self>) {
+        if about == *self.about(cx) {
+            return;
+        }
+        let step = Step {
+            about,
+            page: Page::Overview,
+            loaded: None,
+        };
+        let left = self.replace(step, window, cx);
+        self.behind.push(left);
+        self.ahead.clear();
+        self.forget_far_ones();
+    }
+
+    /// Shows a step, and returns the one that was on screen.
+    fn replace(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) -> Step {
+        let has_focus = self.has_focus(window, cx);
+        let next = step.loaded.unwrap_or_else(|| {
+            let (backend, cluster) = (&self.backend, &self.cluster);
+            let next = load(backend, cluster, &self.kinds, step.about, window, cx);
+            next.view
+                .update(cx, |view, cx| view.open(step.page, window, cx));
+            next
+        });
+        let left = std::mem::replace(&mut self.current, next).into_step(cx);
+        // What had the focus is gone. But the arrow keys in the list go on
+        // working for someone who only used the shortcut.
+        if has_focus {
+            self.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+        left
+    }
+
+    fn forget_far_ones(&mut self) {
+        for steps in [&mut self.behind, &mut self.ahead] {
+            for step in steps.iter_mut().rev().skip(KEPT) {
+                step.loaded = None;
+            }
+        }
+    }
+
+    fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let about = self.about(cx);
+        div()
+            .h_flex()
+            .flex_shrink_0()
+            .gap_2()
+            .px_3()
+            .pt_2()
+            .pb_1()
+            .child(
+                div()
+                    .h_flex()
+                    .flex_shrink_0()
+                    .self_start()
+                    .child(
+                        icon_button("go-back", IconName::ArrowLeft, "Back")
+                            .disabled(self.behind.is_empty())
+                            .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx))),
+                    )
+                    .child(
+                        icon_button("go-forward", IconName::ArrowRight, "Forward")
+                            .disabled(self.ahead.is_empty())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.go_forward(window, cx)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        // The end of a name is often what tells it apart,
+                        // so show all of it.
+                        div()
+                            .id("details-of")
+                            .role(Role::Heading)
+                            .test_support()
+                            .aria_label(about.name.clone())
+                            .font_semibold()
+                            .child(Label::new(about.name.clone()).selectable(true)),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(what_and_where(about)),
+                    ),
+            )
+            .when(!self.is_tab, |header| {
+                let open = icon_button("open-in-tab", IconName::Maximize, "Open in tab");
+                let close = icon_button("close-details", IconName::Close, "Close details");
+                header.child(
+                    div()
+                        .h_flex()
+                        .flex_shrink_0()
+                        .self_start()
+                        .child(
+                            open.on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::OpenInTab))),
+                        )
+                        .child(
+                            close.on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::Close))),
+                        ),
+                )
+            })
+    }
+
+    /// The way from the first resource to this one.
+    fn path(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        if self.behind.is_empty() {
+            return None;
+        }
+        let hidden = self.behind.len().saturating_sub(SHOWN);
+        let earlier = (hidden > 0).then(|| (hidden - 1, "…".to_owned()));
+        let shown = self.behind.iter().enumerate().skip(hidden);
+        let shown = shown.map(|(place, step)| (place, kind_and_name(&step.about)));
+        let links = earlier.into_iter().chain(shown).map(|(place, name)| {
+            let item =
+                BreadcrumbItem::new(name).on_click(cx.listener(move |this, _, window, cx| {
+                    this.go_back_to(place, window, cx);
+                }));
+            item.max_w(rems(14.)).truncate()
+        });
+        let here = kind_and_name(self.about(cx));
+        let steps = self.behind.iter().map(|step| kind_and_name(&step.about));
+        let label: Vec<_> = steps.chain([here.clone()]).collect();
+        let here = BreadcrumbItem::new(here).max_w(rems(14.)).truncate();
+        Some(
+            div()
+                .id("path")
+                .role(Role::Group)
+                .test_support()
+                .aria_label(label.join(" → "))
+                .flex_shrink_0()
+                .px_3()
+                .py_1()
+                .child(Breadcrumb::new().flex_wrap().children(links).child(here)),
+        )
+    }
+}
+
+fn load(
+    backend: &Rc<Backend>,
+    cluster: &Cluster,
+    kinds: &Entity<Kinds>,
+    about: ResourceRef,
+    window: &mut Window,
+    cx: &mut Context<DetailsPane>,
+) -> Loaded {
+    let view = cx.new(|cx| DetailsView::new(backend, cluster, kinds, about, window, cx));
+    Loaded {
+        _subscriptions: [
+            cx.subscribe_in(&view, window, |this, _, event: &Follow, window, cx| {
+                if event.in_tab {
+                    cx.emit(PaneEvent::OpenInBackground(event.to.clone()));
+                } else {
+                    this.follow(event.to.clone(), window, cx);
+                }
+            }),
+            // A tab shows whether something needs attention.
+            cx.observe(&view, |_, _, cx| cx.notify()),
+        ],
+        view,
+    }
+}
+
+fn icon_button(id: &'static str, icon: IconName, name: &'static str) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(icon)
+        .accessibility_label(name)
+        .tooltip(name)
+}
+
+/// A Deployment and its Service often have the same name.
+fn kind_and_name(about: &ResourceRef) -> String {
+    if about.kind == ResourceKind::pod() {
+        about.name.clone()
+    } else {
+        format!("{} {}", about.kind.name, about.name)
+    }
+}
+
+/// For under the name: `Pod in namespace shop`.
+pub fn what_and_where(about: &ResourceRef) -> SharedString {
+    let kind = &about.kind.name;
+    if about.kind.is_namespaced {
+        format!("{kind} in namespace {}", about.namespace).into()
+    } else {
+        kind.clone().into()
+    }
+}
+
+impl Focusable for DetailsPane {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.view().focus_handle(cx)
+    }
+}
+
+impl Render for DetailsPane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("details")
+            .key_context("Details")
+            .track_focus(&self.focus)
+            .v_flex()
+            .size_full()
+            .child(self.header(cx))
+            // Below the arrows, so that they stay where they are.
+            .children(self.path(cx))
+            .child(div().flex_1().min_h_0().child(self.view().clone()))
+    }
+}

@@ -88,10 +88,6 @@ impl<'a> Object<'a> {
         self.0.pointer(path)?.as_str()
     }
 
-    fn name(&self) -> &'a str {
-        self.text("/metadata/name").unwrap_or_default()
-    }
-
     fn condition(&self, kind: &str) -> Option<Object<'a>> {
         let conditions = self.0.pointer("/status/conditions")?.as_array()?;
         let mut conditions = conditions.iter().map(Object);
@@ -186,11 +182,7 @@ fn pods_of(object: &Object, workload: Workload) -> Status {
             since: object.changed(),
         }
     };
-    let look = format!(
-        "Look at the pods whose names start with “{}”. The details of the ones that need \
-        attention say what is wrong.",
-        object.name()
-    );
+    let look = "Look at its pods. The details of the ones that need attention say what is wrong.";
 
     // The other kinds can be told to wait with an update until someone deletes
     // a pod, and that doesn't need attention.
@@ -246,10 +238,7 @@ fn pods_of(object: &Object, workload: Workload) -> Status {
 fn job(object: &Object) -> Status {
     let count = |path: &str| object.count(path).unwrap_or(0);
     let limit = object.count("/spec/backoffLimit").unwrap_or(6);
-    let look = format!(
-        "Read the logs of its pods, if they are still there. Their names start with “{}”.",
-        object.name()
-    );
+    let look = "Read the logs of its pods, if they are still there.";
     if object.problem("Complete").is_some() {
         return Status::fine("Finished");
     }
@@ -295,10 +284,7 @@ fn job(object: &Object) -> Status {
     }
     // Older versions don't say how many are ready.
     if object.count("/status/ready") == Some(0) {
-        let look = format!(
-            "Look at the pods whose names start with “{}”. Their details say what is wrong.",
-            object.name()
-        );
+        let look = "Look at its pods. Their details say what is wrong.";
         let explanation = explanation("Its pod does not start", "None of its pods runs.", look);
         return Status::new("Starting", State::Changing { since }, explanation);
     }
@@ -320,10 +306,7 @@ fn cron_job(object: &Object) -> Status {
         let explanation = explanation(
             "The last run did not succeed",
             "It started on time, but it failed or was stopped before it finished.",
-            format!(
-                "Look at the Jobs whose names start with “{}”. The details of the last one say why.",
-                object.name()
-            ),
+            "Look at its Jobs. The details of the last one say why.",
         );
         return Status::new("Last run failed", State::Failing, explanation);
     }
