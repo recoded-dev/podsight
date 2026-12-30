@@ -43,10 +43,20 @@ users: [{{ name: dev, user: {{}} }}]
 }
 
 pub async fn open(cx: &mut TestAppContext, contexts: Contexts) -> AnyWindowHandle {
+    open_with(cx, contexts, |_| {}).await
+}
+
+/// Does something with the app right before its window opens.
+pub async fn open_with(
+    cx: &mut TestAppContext,
+    contexts: Contexts,
+    prepare: impl FnOnce(&mut App),
+) -> AnyWindowHandle {
     // The backend's Tokio threads are outside GPUI's deterministic executor.
     cx.executor().allow_parking();
     cx.update(gpui_kit::init);
     cx.update(podsight::init);
+    cx.update(prepare);
     let backend = Backend::new().expect("backend");
     let (window, _) = cx
         .update(|cx| {

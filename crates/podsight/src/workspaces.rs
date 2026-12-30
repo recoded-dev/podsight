@@ -5,7 +5,7 @@ use gpui_kit::{
     ParentElement, Render, Role, SharedString, Styled, Subscription, Task, Window, actions,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Icon, IconName, Placement, Selectable, Sizable, StyledExt, TitleBar,
+        ActiveTheme, Icon, IconName, Placement, Selectable, Sizable, StyledExt, Theme, TitleBar,
         badge::Badge,
         button::{Button, ButtonVariants},
         menu::{ContextMenuExt, PopupMenuItem},
@@ -65,6 +65,7 @@ pub struct Workspaces {
     /// Runs while ⌘ is held, or Ctrl on Windows and Linux.
     holding: Option<Task<()>>,
     _activated: Subscription,
+    _appearance: Subscription,
     /// Waits for what the user chooses in the palette.
     _choosing: Option<Subscription>,
     /// Shortcuts only work while something in the window has the focus. This
@@ -86,6 +87,8 @@ impl Workspaces {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // gpui-kit starts light, whatever the system looks like.
+        Theme::sync_system_appearance(Some(window), cx);
         let mut this = Self {
             backend: Rc::new(backend),
             contexts: Rc::new(contexts),
@@ -97,6 +100,9 @@ impl Workspaces {
             // After switching to another app with ⌘Tab, nobody tells this one
             // that the key is up again.
             _activated: cx.observe_window_activation(window, |this, _, cx| this.hold(false, cx)),
+            _appearance: cx.observe_window_appearance(window, |_, window, cx| {
+                Theme::sync_system_appearance(Some(window), cx);
+            }),
             _choosing: None,
             focus: cx.focus_handle(),
         };
