@@ -58,11 +58,15 @@ Finish milestones in order. Each ends in something usable.
 
 ## M5: 0.1 release
 
-- [ ] Signed and notarized macOS app (`script/package-mac.sh` makes it, without either), Windows installer, Linux package, each with the icon from `assets`
-- [ ] Application ID `app.podsight.desktop` on every platform
-- [ ] Screenshots and install instructions in the README
+- [x] macOS app in a disk image, with the icon from `assets` (`script/package-mac.sh`)
+- [x] Linux package and archive, with the icon (`script/package-linux.sh`)
+- [ ] Windows installer, with the icon (`script/package-windows.iss`). It is written, but nobody has built or tried it on Windows yet
+- [x] Application ID `app.podsight.desktop` on every platform
+- [x] Screenshots and install instructions in the README
 - [ ] Download page at podsight.app
 
 ## Later
+
+A signed and notarized macOS app, and a signed Windows installer. Both cost money every year, so they wait until enough people use PodSight. Until then, the README explains the warnings.
 
 Exec into a container, port forwarding, metrics over time, Helm.
