@@ -64,6 +64,8 @@ A `Workspace` shows either `ClusterPicker` or the `ClusterView` of the connected
 
 `Content` holds what the details of Services, Ingresses, ConfigMaps and Secrets show besides columns. An `Entry` of a Secret has its value, but prints without it, and the UI only asks for the text of one that the user wants to see. `PodFilter` says which pods a resource is about: those with certain labels, or those on a node. `DetailsView` follows them in a `Related` list, next to its events.
 
+The page with namespaces is a `ListView` like the others, that also follows all pods and what they use. `totals` in `podsight-core` adds them up. If the user may not see all pods, the names are still there.
+
 `DetailsPane` is what the panel and the tabs hold. It keeps the details behind and ahead of the ones on screen, like a tab of a browser, and draws the arrows and the path. A few steps in each direction stay loaded, with their watches. Those further away only remember what they were about and which page was open.
 
 A `Link` in `podsight-core` is how Kubernetes points at something: with the name of a kind, which says nothing about whether it is in a namespace or where the API has it. `Kinds` holds what the cluster has and turns it into a `ResourceRef`. A link to a kind that the cluster doesn't have, or that could not be looked up, is only text. `DetailsView` emits `Follow` for a click, and the pane or the tabs do the rest. A pod names its ReplicaSet but not its Deployment. That one is in the name of the ReplicaSet, so no request is needed for it.

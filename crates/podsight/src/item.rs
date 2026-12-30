@@ -87,6 +87,10 @@ pub enum Field {
     Name,
     Namespace,
     Status,
+    /// How many pods a namespace has.
+    Pods,
+    /// How many of those need attention.
+    Problems,
     Restarts,
     Cpu,
     Memory,
@@ -108,7 +112,7 @@ impl ListColumn {
     fn new(field: Field, title: impl Into<SharedString>, width: f32) -> Self {
         let is_right = matches!(
             field,
-            Field::Restarts | Field::Cpu | Field::Memory | Field::Age
+            Field::Pods | Field::Restarts | Field::Cpu | Field::Memory | Field::Age
         );
         Self {
             field,
@@ -208,6 +212,14 @@ impl Columns {
         if kind.has_health() {
             all.push(ListColumn::new(Field::Status, "Status", 180.));
             compact.push(Field::Status);
+        }
+        if *kind == ResourceKind::namespace() {
+            all.extend([
+                ListColumn::new(Field::Problems, "Need attention", 140.),
+                ListColumn::new(Field::Pods, "Pods", 75.),
+                ListColumn::new(Field::Cpu, "CPU", 75.),
+                ListColumn::new(Field::Memory, "Memory", 90.),
+            ]);
         }
         all.extend(cells);
         all.push(ListColumn::new(Field::Age, "Age", 65.));

@@ -196,6 +196,12 @@ impl ClusterView {
                 cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                     ListEvent::MoveToTab(view) => this.move_to_tab(view, window, cx),
                     ListEvent::OpenInBackground(about) => this.open_tab(about, window, cx),
+                    ListEvent::ShowPods(namespace) => {
+                        let chosen = Namespaces::from([namespace.clone()]);
+                        this.namespaces
+                            .update(cx, |namespaces, cx| namespaces.choose(chosen, cx));
+                        this.show_page(&ResourceKind::pod(), window, cx);
+                    }
                     ListEvent::Reconnect => cx.emit(ClusterEvent::Reconnect {
                         context: this.cluster.context().to_owned(),
                         shown: Shown {

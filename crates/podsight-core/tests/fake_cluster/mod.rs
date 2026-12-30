@@ -774,7 +774,7 @@ impl Shared {
                 // A list of whole objects can be large, and hold Secrets.
                 let is_one = query.contains("metadata.name");
                 let is_right = is_one
-                    || ["cronjobs", "deployments", "jobs", "nodes"]
+                    || ["cronjobs", "deployments", "jobs", "namespaces", "nodes"]
                         .contains(&&*state.kinds[place].plural);
                 assert!(form == Form::Table || is_right, "a list of objects");
                 Kind::Other(place)

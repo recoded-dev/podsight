@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
@@ -20,7 +25,8 @@ use gpui_kit::{
     px, rems,
 };
 use podsight_core::{
-    Backend, Cluster, PodUsage, ResourceKind, ResourceRef, Watch, WatchState, WatchedList,
+    Backend, Cluster, PodRow, PodUsage, ResourceKind, ResourceRef, Watch, WatchState, WatchedList,
+    totals,
 };
 
 use crate::{
@@ -74,11 +80,14 @@ struct Details {
 struct Watched {
     items: Vec<Item>,
     state: WatchState,
+    /// Only for namespaces, to count them.
+    pods: WatchedList<PodRow>,
     usage: WatchedList<PodUsage>,
     /// Dropping these stops watching. There are none while another page is on
     /// screen.
     _watching: Option<Task<()>>,
     _measuring: Option<Task<()>>,
+    _counting: Option<Task<()>>,
 }
 
 pub enum ListEvent {
@@ -86,6 +95,8 @@ pub enum ListEvent {
     MoveToTab(Entity<DetailsPane>),
     /// Open a tab without showing it.
     OpenInBackground(ResourceRef),
+    /// Go to the pods in this namespace.
+    ShowPods(String),
     /// Connect to the cluster again.
     Reconnect,
 }
@@ -179,7 +190,7 @@ impl ListView {
                 loop {
                     cx.background_executor().timer(TICK).await;
                     let update = this.update(cx, |this: &mut Self, cx| {
-                        this.update_table(cx, ResourceTable::arrange);
+                        this.show_usage(cx);
                     });
                     if update.is_err() {
                         return;
@@ -219,6 +230,7 @@ impl ListView {
         for watched in self.watched.values_mut() {
             watched._watching = None;
             watched._measuring = None;
+            watched._counting = None;
         }
     }
 
@@ -229,8 +241,10 @@ impl ListView {
         for place in places {
             let new = self.watch(place.clone(), cx);
             if let Some(watched) = self.watched.get_mut(&place) {
-                let items = std::mem::take(&mut watched.items);
-                *watched = Watched { items, ..new };
+                let old = std::mem::replace(watched, new);
+                watched.items = old.items;
+                watched.pods = old.pods;
+                watched.usage = old.usage;
             }
         }
         self.watch_chosen(cx);
@@ -239,6 +253,10 @@ impl ListView {
 
     fn is_about_pods(&self) -> bool {
         self.kind == ResourceKind::pod()
+    }
+
+    fn is_about_namespaces(&self) -> bool {
+        self.kind == ResourceKind::namespace()
     }
 
     /// Shows what is in the chosen namespaces, or in all if there are none. The
@@ -277,11 +295,10 @@ impl ListView {
 
     fn watch(&self, place: Option<String>, cx: &Context<Self>) -> Watched {
         let (backend, cluster, namespace) = (&self.backend, &self.cluster, place.as_deref());
-        let (watching, measuring) = if self.is_about_pods() {
-            let pods = backend.watch_pods(cluster, namespace);
+        let measuring = (self.is_about_pods() || self.is_about_namespaces()).then(|| {
             let mut usage = backend.watch_usage(cluster, namespace);
             let measured = place.clone();
-            let measuring = cx.spawn(async move |this, cx| {
+            cx.spawn(async move |this, cx| {
                 while let Some(list) = usage.next().await {
                     let update = this.update(cx, |this, cx| {
                         if let Some(watched) = this.watched.get_mut(&measured) {
@@ -293,21 +310,46 @@ impl ListView {
                         return;
                     }
                 }
-            });
-            (follow(place, pods, Item::Pod, cx), Some(measuring))
+            })
+        });
+        let counting = self.is_about_namespaces().then(|| {
+            let mut pods = backend.watch_pods(cluster, None);
+            let counted = place.clone();
+            cx.spawn(async move |this, cx| {
+                while let Some(list) = pods.next().await {
+                    let update = this.update(cx, |this, cx| {
+                        if let Some(watched) = this.watched.get_mut(&counted) {
+                            watched.pods = list;
+                            this.show_usage(cx);
+                        }
+                    });
+                    if update.is_err() {
+                        return;
+                    }
+                }
+            })
+        });
+        let watching = if self.is_about_pods() {
+            let pods = backend.watch_pods(cluster, namespace);
+            follow(place, pods, Item::Pod, cx)
         } else {
             let items = backend.watch_resources(cluster, &self.kind, namespace);
-            (follow(place, items, Item::Other, cx), None)
+            follow(place, items, Item::Other, cx)
         };
         Watched {
             items: Vec::new(),
             state: WatchState::Loading,
+            pods: WatchedList {
+                items: Vec::new(),
+                state: WatchState::Loading,
+            },
             usage: WatchedList {
                 items: Vec::new(),
                 state: WatchState::Loading,
             },
             _watching: Some(watching),
             _measuring: measuring,
+            _counting: counting,
         }
     }
 
@@ -342,15 +384,23 @@ impl ListView {
 
     fn show_usage(&mut self, cx: &mut Context<Self>) {
         let list = WatchedList::combine(self.watched.values().map(|watched| &watched.usage));
-        let problem = match list.state {
-            WatchState::Loading | WatchState::Live => None,
-            WatchState::Reconnecting { message }
-            | WatchState::Stopped { message }
-            | WatchState::Incomplete { message } => Some(upper(&message).into()),
-        };
+        let problem = problem_of(&list.state);
+        if !self.is_about_namespaces() {
+            self.update_table(cx, |table| {
+                table.usage_problem = problem;
+                table.set_usage(&list.items);
+            });
+            return;
+        }
+        let pods = WatchedList::combine(self.watched.values().map(|watched| &watched.pods));
+        let is_known = !pods.items.is_empty() || pods.state == WatchState::Live;
+        let totals = is_known.then(|| totals(&pods.items, &list.items, SystemTime::now()));
         self.update_table(cx, |table| {
             table.usage_problem = problem;
-            table.set_usage(&list.items);
+            table.pods_problem = problem_of(&pods.state);
+            if let Some(totals) = totals {
+                table.set_totals(totals);
+            }
         });
     }
 
@@ -432,8 +482,13 @@ impl ListView {
         }
     }
 
-    /// Shows the details in the panel next to the list.
+    /// Shows the details in the panel next to the list. What matters about a
+    /// namespace is what is in it, so that shows its pods.
     fn open(&mut self, about: ResourceRef, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_about_namespaces() {
+            cx.emit(ListEvent::ShowPods(about.name));
+            return;
+        }
         let open = self.details.as_ref();
         if open.is_some_and(|details| *details.view.read(cx).about(cx) == about) {
             return;
@@ -643,6 +698,16 @@ impl ListView {
                     .visible(details.is_some())
                     .children(details),
             )
+    }
+}
+
+/// For a tooltip.
+fn problem_of(state: &WatchState) -> Option<SharedString> {
+    match state {
+        WatchState::Loading | WatchState::Live => None,
+        WatchState::Reconnecting { message }
+        | WatchState::Stopped { message }
+        | WatchState::Incomplete { message } => Some(upper(message).into()),
     }
 }
 

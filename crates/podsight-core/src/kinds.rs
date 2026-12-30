@@ -117,6 +117,10 @@ impl ResourceKind {
         !BUILT_IN.contains(&self.group.as_str())
     }
 
+    pub fn namespace() -> Self {
+        Self::new("", "v1", "namespaces", "Namespace", false)
+    }
+
     pub fn job() -> Self {
         Self::new("batch", "v1", "jobs", "Job", true)
     }

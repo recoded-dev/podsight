@@ -361,3 +361,52 @@ async fn secrets_are_revealed_one_value_at_a_time(cx: &mut TestAppContext) {
     assert_eq!(copied.as_deref(), Some("hunter2"));
     assert_eq!(label(cx, window, "entry-password"), "password: hidden");
 }
+
+#[gpui_kit::test]
+async fn namespaces_show_what_is_in_them(cx: &mut TestAppContext) {
+    let server = start();
+    let columns = [("Name", "string"), ("Status", "string"), ("Age", "string")];
+    server.add_kind("v1", "namespaces", "Namespace", false, &columns);
+    for name in ["blog", "empty", "shop"] {
+        server.put(
+            "namespaces",
+            "",
+            name,
+            &format!(r#""{name}","Active","5h""#),
+        );
+    }
+    server.set_usage("shop", "web", "250m", "64Mi");
+    let window = open_cluster(cx, &server).await;
+    click_label(cx, window, "Namespaces");
+    let shop = "shop, 0, 1, 0.250, 64 MiB, Active";
+    wait_for_label(cx, window, ("row", 3_usize), shop);
+    assert_eq!(row(cx, window, 0), "Healthy, 3");
+    assert!(row(cx, window, 2).starts_with("empty, 0, 0, –, –, Active"));
+
+    server.put_pod("shop", "api", CRASHING);
+    wait_for_label(cx, window, ("row", 0_usize), "Needs attention, 1");
+    assert!(row(cx, window, 1).starts_with("shop, 1, 2, 0.250"));
+
+    server.put_pod("blog", "web", RUNNING);
+    click(cx, window, ("row", 1_usize));
+    wait_for_label(cx, window, "namespace", "Namespace: shop");
+    wait_for_label(cx, window, "count", "2");
+    assert!(row(cx, window, 1).starts_with("api, shop, CrashLoopBackOff"));
+}
+
+#[gpui_kit::test]
+async fn namespaces_are_listed_when_their_pods_are_not_known(cx: &mut TestAppContext) {
+    let server = start();
+    server.add_kind(
+        "v1",
+        "namespaces",
+        "Namespace",
+        false,
+        &[("Name", "string")],
+    );
+    server.put("namespaces", "", "shop", r#""shop""#);
+    let window = open_cluster(cx, &server).await;
+    server.forbid("/api/v1/pods");
+    click_label(cx, window, "Namespaces");
+    wait_for_label(cx, window, ("row", 0_usize), "shop, –, –, –, –");
+}

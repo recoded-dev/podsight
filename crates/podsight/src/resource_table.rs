@@ -18,7 +18,7 @@ use gpui_kit::{
     prelude::*,
     px, rems,
 };
-use podsight_core::{PodRow, PodUsage, ResourceKind, TableColumn, Usage};
+use podsight_core::{Health, PodRow, PodUsage, ResourceKind, TableColumn, Totals, Usage};
 
 use crate::{
     amount,
@@ -49,9 +49,10 @@ impl Grouping {
 
     /// The group an item belongs to. Groups are sorted by the first value, so
     /// problems and pods without a node come before everything else.
-    fn group(self, item: &Item, now: SystemTime) -> (bool, &str) {
+    fn group(self, shown: &Shown, now: SystemTime) -> (bool, &str) {
+        let item = &shown.item;
         match self {
-            Self::Health if item.needs_attention(now) => (false, "Needs attention"),
+            Self::Health if shown.needs_attention(now) => (false, "Needs attention"),
             Self::Health => (true, "Healthy"),
             Self::Namespace => (true, item.namespace()),
             Self::Node => match item.pod().and_then(|pod| pod.node.as_deref()) {
@@ -89,12 +90,17 @@ fn compare(a: &Shown, b: &Shown, (field, direction): Sort) -> Ordering {
         let of = |shown: &Shown| shown.usage.map_or(-1., of);
         of(a).total_cmp(&of(b))
     };
+    let count = |of: fn(Totals) -> usize| a.totals.map(of).cmp(&b.totals.map(of));
+    let (pods, problems) = (|it: Totals| it.pods, |it: Totals| it.needs_attention);
+    let counts = (count(pods), count(problems));
     let (a, b) = (&a.item, &b.item);
     let (pod_a, pod_b) = (a.pod(), b.pod());
     let ascending = match field {
         Field::Name => a.name().cmp(b.name()),
         Field::Namespace => a.namespace().cmp(b.namespace()),
         Field::Status => a.status().cmp(b.status()),
+        Field::Pods => counts.0,
+        Field::Problems => counts.1,
         Field::Restarts => pod_a
             .map(|pod| pod.restarts)
             .cmp(&pod_b.map(|pod| pod.restarts)),
@@ -126,6 +132,15 @@ struct Shown {
     item: Item,
     /// Missing if the cluster doesn't measure it, or not yet.
     usage: Option<Usage>,
+    /// Only for a namespace, once its pods are known.
+    totals: Option<Totals>,
+}
+
+impl Shown {
+    /// A namespace does if one of its pods does.
+    fn needs_attention(&self, now: SystemTime) -> bool {
+        self.item.needs_attention(now) || self.totals.is_some_and(|it| it.needs_attention > 0)
+    }
 }
 
 /// What each pod uses, by namespace and then by name.
@@ -143,7 +158,12 @@ struct Arrangement<'a> {
 
 /// Filters items by name and puts them in groups. The order only counts within
 /// a group, so problems stay on top. Equal items keep the order they had.
-fn arrange(items: &[Item], usages: &Usages, arrangement: &Arrangement) -> Vec<Row> {
+fn arrange(
+    items: &[Item],
+    usages: &Usages,
+    totals: Option<&HashMap<String, Totals>>,
+    arrangement: &Arrangement,
+) -> Vec<Row> {
     let Arrangement { grouping, now, .. } = *arrangement;
     let filter = arrangement.filter.trim().to_lowercase();
     let matches = |item: &Item| {
@@ -157,12 +177,17 @@ fn arrange(items: &[Item], usages: &Usages, arrangement: &Arrangement) -> Vec<Ro
     let mut shown: Vec<_> = items
         .iter()
         .filter(|item| matches(item))
-        .map(|item| Shown {
-            item: item.clone(),
-            usage: usages
+        .map(|item| {
+            // One that is left out has no pods.
+            let totals = totals.map(|all| all.get(item.name()).copied().unwrap_or_default());
+            let usage = usages
                 .get(item.namespace())
-                .and_then(|usages| usages.get(item.name()))
-                .copied(),
+                .and_then(|usages| usages.get(item.name()));
+            Shown {
+                item: item.clone(),
+                usage: usage.copied().or(totals.and_then(|totals| totals.usage)),
+                totals,
+            }
         })
         .collect();
     if let Some(sort) = arrangement.sort {
@@ -170,7 +195,7 @@ fn arrange(items: &[Item], usages: &Usages, arrangement: &Arrangement) -> Vec<Ro
     }
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for shown in &shown {
-        let group = groups.entry(grouping.group(&shown.item, now)).or_default();
+        let group = groups.entry(grouping.group(shown, now)).or_default();
         group.push(Row::Item(shown.clone()));
     }
     let mut rows = Vec::with_capacity(items.len() + groups.len());
@@ -210,6 +235,10 @@ pub struct ResourceTable {
     /// What the server said about the columns, to see when that changes.
     described: Arc<[TableColumn]>,
     usages: Usages,
+    /// What is in each namespace, if the list is about those.
+    totals: Option<HashMap<String, Totals>>,
+    /// Why the pods in them are not known, if there is a reason.
+    pub pods_problem: Option<SharedString>,
     /// Why there is no usage, if there is a reason.
     pub usage_problem: Option<SharedString>,
     /// The items as shown: filtered, and grouped under headings.
@@ -231,7 +260,7 @@ pub struct ResourceTable {
 
 impl ResourceTable {
     pub fn new(kind: ResourceKind) -> Self {
-        let has_health = kind.has_health();
+        let has_health = kind.has_health() || kind == ResourceKind::namespace();
         Self {
             items: Vec::new(),
             columns: if kind == ResourceKind::pod() {
@@ -242,6 +271,8 @@ impl ResourceTable {
             described: Arc::default(),
             kind,
             usages: Usages::new(),
+            totals: None,
+            pods_problem: None,
             usage_problem: None,
             rows: Vec::new(),
             grouping: if has_health {
@@ -288,6 +319,11 @@ impl ResourceTable {
         self.arrange();
     }
 
+    pub fn set_totals(&mut self, totals: HashMap<String, Totals>) {
+        self.totals = Some(totals);
+        self.arrange();
+    }
+
     pub fn set_grouping(&mut self, grouping: Grouping) {
         self.grouping = grouping;
         self.arrange();
@@ -301,6 +337,12 @@ impl ResourceTable {
     /// Sorts the items into groups again, for the current time.
     pub fn arrange(&mut self) {
         self.now = SystemTime::now();
+        // Without the pods, nothing is known about the health of a namespace.
+        let is_unknown = self.columns.get(Field::Problems).is_some() && self.totals.is_none();
+        let grouping = match self.grouping {
+            Grouping::Health if is_unknown => Grouping::None,
+            grouping => grouping,
+        };
         let usual = self
             .columns
             .order
@@ -308,8 +350,9 @@ impl ResourceTable {
         self.rows = arrange(
             &self.items,
             &self.usages,
+            self.totals.as_ref(),
             &Arrangement {
-                grouping: self.grouping,
+                grouping,
                 sort: self.sort.or(usual),
                 filter: &self.filter,
                 filters_cells: self.columns.fill != Field::Name,
@@ -323,7 +366,7 @@ impl ResourceTable {
     pub fn groupings(&self, has_many_namespaces: bool) -> Vec<Grouping> {
         let has = |field| self.columns.get(field).is_some();
         let mut groupings = Vec::new();
-        if has(Field::Status) {
+        if has(Field::Status) || has(Field::Problems) {
             groupings.push(Grouping::Health);
         }
         if has(Field::Namespace) && has_many_namespaces {
@@ -377,7 +420,7 @@ impl ResourceTable {
     fn sort_by(&mut self, field: Field, cx: &mut Context<TableState<Self>>) {
         // The highest numbers are what someone looks for.
         let is_number = match field {
-            Field::Restarts | Field::Cpu | Field::Memory => true,
+            Field::Pods | Field::Problems | Field::Restarts | Field::Cpu | Field::Memory => true,
             Field::Cell(index) => self.described.get(index).is_some_and(|it| it.is_number),
             _ => false,
         };
@@ -393,12 +436,20 @@ impl ResourceTable {
 
     /// What a column means, for those with a title that doesn't say it all.
     fn explain(&self, field: Field) -> Option<SharedString> {
-        let explanation = match field {
-            Field::Cpu => "CPU cores in use: 0.500 is half of one core.",
-            Field::Memory => "Memory in use.",
+        let (explanation, problem) = match field {
+            Field::Cpu => (
+                "CPU cores in use: 0.500 is half of one core.",
+                &self.usage_problem,
+            ),
+            Field::Memory => ("Memory in use.", &self.usage_problem),
+            Field::Problems => ("Pods that need attention.", &self.pods_problem),
+            Field::Pods => (
+                "All pods, also those that are finished.",
+                &self.pods_problem,
+            ),
             _ => return None,
         };
-        let problem = self.usage_problem.clone();
+        let problem = problem.clone();
         Some(problem.unwrap_or_else(|| explanation.into()))
     }
 
@@ -408,11 +459,17 @@ impl ResourceTable {
             Some(usage) => text(usage),
             None => "–".to_owned(),
         };
+        let count = |of: fn(Totals) -> usize| match shown.totals {
+            Some(totals) => of(totals).to_string(),
+            None => "–".to_owned(),
+        };
         let of_pod = |text: fn(&PodRow) -> String| item.pod().map(|pod| text(pod));
         match field {
             Field::Name => item.name().to_owned(),
             Field::Namespace => item.namespace().to_owned(),
             Field::Status => item.status().to_owned(),
+            Field::Pods => count(|totals| totals.pods),
+            Field::Problems => count(|totals| totals.needs_attention),
             Field::Restarts => of_pod(|pod| pod.restarts.to_string()).unwrap_or_default(),
             Field::Cpu => usage(|usage| amount::cores(usage.cpu)),
             Field::Memory => usage(|usage| amount::memory(usage.memory)),
@@ -521,7 +578,7 @@ impl TableDelegate for ResourceTable {
         let rem = window.rem_size();
         let widths = texts.into_iter().map(|text| text_width(text, window, cx));
         let widest = widths.max().unwrap_or_default();
-        let icon = if field == Field::Status {
+        let icon = if matches!(field, Field::Status | Field::Problems) {
             STATUS_ICON + STATUS_GAP
         } else {
             rems(0.)
@@ -567,6 +624,10 @@ impl TableDelegate for ResourceTable {
             Some(Row::Item(shown)) => {
                 let item = shown.item.clone();
                 return element.on_click(cx.listener(move |_, click: &ClickEvent, _, cx| {
+                    // The first click may have opened another list here.
+                    if click.click_count() > 1 {
+                        return;
+                    }
                     cx.emit(Clicked {
                         item: item.clone(),
                         in_tab: click.modifiers().secondary(cx),
@@ -613,6 +674,9 @@ impl TableDelegate for ResourceTable {
         let health = shown.item.health(self.now);
         match (field, health) {
             (Field::Status, Some(health)) => status_label(health, text, cx).into_any_element(),
+            (Field::Problems, _) if shown.needs_attention(self.now) => {
+                status_label(Health::NeedsAttention, text, cx).into_any_element()
+            }
             _ => div()
                 .truncate()
                 .when(field != self.columns.fill, |cell| {

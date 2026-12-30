@@ -20,6 +20,7 @@ mod resources;
 mod shell_path;
 mod status;
 mod table;
+mod totals;
 mod usage;
 mod watch;
 
@@ -43,5 +44,6 @@ pub use resource_details::{Condition, ResourceDetails};
 pub use resources::{Cell, ResourceRow, duration};
 pub use status::Status;
 pub use table::TableColumn;
+pub use totals::{Totals, totals};
 pub use usage::{PodUsage, Usage, quantity};
 pub use watch::{PodList, PodWatch, Watch, WatchState, WatchedList};

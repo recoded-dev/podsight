@@ -45,7 +45,7 @@ pub struct PodUsage {
 }
 
 impl PodUsage {
-    fn new(object: &DynamicObject) -> Self {
+    pub(crate) fn new(object: &DynamicObject) -> Self {
         let containers = object.data["containers"].as_array().into_iter().flatten();
         let containers = containers.filter_map(|container| {
             let amount = |of: &str| quantity(container["usage"][of].as_str()?);

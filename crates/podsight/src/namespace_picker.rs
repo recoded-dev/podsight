@@ -64,6 +64,15 @@ impl NamespacePicker {
         self.list.read(cx).delegate().chosen()
     }
 
+    pub fn choose(&mut self, chosen: Namespaces, cx: &mut Context<Self>) {
+        self.list.update(cx, |list, cx| {
+            list.delegate_mut().choose(chosen);
+            cx.notify();
+        });
+        cx.emit(Picked { is_done: true });
+        cx.notify();
+    }
+
     /// Where the things on a page are, for the end of a sentence.
     pub fn place(&self, cx: &App) -> SharedString {
         let chosen = self.chosen(cx);
