@@ -100,6 +100,10 @@ impl Contexts {
             ..Default::default()
         };
         let mut config = Config::from_custom_kubeconfig(self.kubeconfig.clone(), &options).await?;
+        // By default, kube-rs sends a request up to 16 times if the server is
+        // busy. The user confirms a change once, so it may be sent only once.
+        // Everything that watches starts over by itself.
+        config.default_retry = false;
         let mut command = None;
         if let Some(exec) = &mut config.auth_info.exec {
             command = exec.command.clone();

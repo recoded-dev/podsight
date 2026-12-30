@@ -53,6 +53,20 @@ pub enum Error {
     Unauthorized,
     #[error("you are not allowed to {0}")]
     Forbidden(String),
+    #[error("this cluster is read-only in PodSight")]
+    ReadOnly,
+    #[error("it does not exist anymore")]
+    Gone,
+    #[error("it was deleted, and another one with the same name took its place")]
+    Replaced,
+    /// In Kubernetes' own words.
+    #[error("Kubernetes refused it: {0}")]
+    Refused(String),
+    #[error(
+        "Kubernetes did not answer, so PodSight does not know whether the change was \
+         made. Look at the resource before you try again."
+    )]
+    MaybeChanged,
     #[error(
         "this cluster does not measure CPU and memory. It needs an add-on for that, \
          usually metrics-server."
@@ -105,6 +119,30 @@ impl From<kube::Error> for Error {
     }
 }
 
+/// Whether a request failed before anything could have been done with it.
+fn never_arrived(error: &kube::Error) -> bool {
+    use std::io::ErrorKind;
+
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(current) = cause {
+        let kind = current.downcast_ref().map(std::io::Error::kind);
+        let is_refused = matches!(
+            kind,
+            Some(
+                ErrorKind::ConnectionRefused
+                    | ErrorKind::HostUnreachable
+                    | ErrorKind::NetworkUnreachable
+                    | ErrorKind::NetworkDown
+            )
+        );
+        if is_refused || current.to_string() == "dns error" {
+            return true;
+        }
+        cause = current.source();
+    }
+    matches!(error, kube::Error::BuildRequest(_))
+}
+
 /// kube-rs only says "client error (Connect)", also for problems with a
 /// certificate, so look at the cause below it.
 fn is_unreachable(cause: &(dyn std::error::Error + 'static)) -> bool {
@@ -149,6 +187,24 @@ impl Error {
                 Some(status.message.clone())
             }
             _ => None,
+        }
+    }
+
+    /// Why a change failed. `to_do` is what needs permission.
+    pub(crate) fn of_change(error: kube::Error, to_do: impl FnOnce() -> String) -> Self {
+        let was_sent = !never_arrived(&error);
+        match Self::from(error) {
+            Self::Kube(kube::Error::Api(status)) => match status.code {
+                404 => Self::Gone,
+                409 if status.message.contains("UID") => Self::Replaced,
+                // Others refuse things with this code too, for their own reasons.
+                403 if status.message.contains(" cannot ") => Self::Forbidden(to_do()),
+                // Something between us and Kubernetes gave up waiting.
+                502 | 504 => Self::MaybeChanged,
+                _ => Self::Refused(status.message.clone()),
+            },
+            Self::Unreachable | Self::Kube(_) if was_sent => Self::MaybeChanged,
+            error => error,
         }
     }
 

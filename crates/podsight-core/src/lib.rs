@@ -3,6 +3,7 @@
 //! This crate must not depend on GPUI. The UI talks to it through [`Backend`].
 
 mod backend;
+mod change;
 mod content;
 mod contexts;
 mod details;
@@ -27,6 +28,7 @@ mod usage;
 mod watch;
 
 pub use backend::{Backend, BackendTask, Cluster};
+pub use change::{Action, Change, Confirmed, Subject};
 pub use content::{Content, Entry, Ingress, PodFilter, Route, Service, ServicePort};
 pub use contexts::is_namespace_name;
 pub use contexts::{ClusterContext, Contexts};
@@ -37,7 +39,7 @@ pub use error::{Error, Result};
 pub use events::{PodEvent, newest_first};
 pub use explain::{Explanation, explain};
 pub use health::Health;
-pub use kinds::{ResourceKind, ResourceRef};
+pub use kinds::{FoundKind, ResourceKind, ResourceRef};
 pub use links::Link;
 pub use logs::{LogLines, LogNews, LogSource, LogState, LogStream};
 pub use manifest::Manifest;

@@ -3,7 +3,10 @@ use std::{
     future::Future,
     ops::Deref,
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
     time::Duration,
 };
@@ -17,9 +20,9 @@ use tokio::{
 use kube::Client;
 
 use crate::{
-    Contexts, Error, LogSource, LogStream, Manifest, PodDetails, PodEvent, PodFilter, PodUsage,
-    PodWatch, ResourceDetails, ResourceKind, ResourceRef, ResourceRow, Result, Watch, kinds, logs,
-    shell_path::ShellPath, usage, watch,
+    Action, Confirmed, Contexts, Error, FoundKind, LogSource, LogStream, Manifest, PodDetails,
+    PodEvent, PodFilter, PodUsage, PodWatch, ResourceDetails, ResourceKind, ResourceRef,
+    ResourceRow, Result, Subject, Watch, change, kinds, logs, shell_path::ShellPath, usage, watch,
 };
 
 /// How long each step of a connection may take.
@@ -119,6 +122,7 @@ impl Backend {
                 version: version.git_version,
                 namespace: contexts.namespace(&context),
                 has_login_command: contexts.has_login_command(&context),
+                may_change: Arc::new(AtomicBool::new(context.starts_with("kind-"))),
                 context,
             })
         })
@@ -150,7 +154,7 @@ impl Backend {
     }
 
     /// Finds every kind of resource that the cluster can list.
-    pub fn discover(&self, cluster: &Cluster) -> BackendTask<Vec<ResourceKind>> {
+    pub fn discover(&self, cluster: &Cluster) -> BackendTask<Vec<FoundKind>> {
         let (client, limit) = (cluster.client.clone(), self.list_limit(cluster));
         self.spawn(async move {
             let kinds = timeout(limit, kinds::discover(client)).await;
@@ -240,6 +244,31 @@ impl Backend {
         watch::namespaces(&self.runtime, client, self.list_limit(cluster))
     }
 
+    /// Asks for one resource as it is now, before the user decides to change it.
+    pub fn look_up(
+        &self,
+        cluster: &Cluster,
+        about: &ResourceRef,
+        action: Action,
+    ) -> BackendTask<Subject> {
+        let (cluster, about, limit) = (cluster.clone(), about.clone(), self.list_limit(cluster));
+        self.spawn(async move {
+            let subject = timeout(limit, change::look_up(&cluster, &about, action)).await;
+            subject.unwrap_or(Err(Error::ServerTimeout(limit)))
+        })
+    }
+
+    /// Changes something in the cluster. This is the only method that does.
+    ///
+    /// Wait for the answer: dropping the task can't take back what was sent.
+    pub fn change(&self, change: Confirmed) -> BackendTask<()> {
+        let limit = self.list_limit(change.cluster());
+        self.spawn(async move {
+            let result = timeout(limit, change.send()).await;
+            result.unwrap_or(Err(Error::MaybeChanged))
+        })
+    }
+
     fn list_limit(&self, cluster: &Cluster) -> Duration {
         // A request can also renew an expired login, which may need the user.
         if cluster.has_login_command {
@@ -266,6 +295,8 @@ pub struct Cluster {
     version: String,
     namespace: Option<String>,
     has_login_command: bool,
+    /// Shared by all copies of this connection.
+    may_change: Arc<AtomicBool>,
 }
 
 /// Leaves out the client, which holds credentials.
@@ -292,6 +323,22 @@ impl Cluster {
     /// The namespace that the user's kubeconfig sets for this context.
     pub fn namespace(&self) -> Option<&str> {
         self.namespace.as_deref()
+    }
+
+    /// Whether PodSight refuses to change anything here. That is how it starts,
+    /// except for clusters that kind made, which are for trying things out.
+    pub fn is_read_only(&self) -> bool {
+        !self.may_change.load(Ordering::Relaxed)
+    }
+
+    /// Also counts for all other copies of this connection, but not for another
+    /// connection to the same cluster.
+    pub fn set_read_only(&self, is_read_only: bool) {
+        self.may_change.store(!is_read_only, Ordering::Relaxed);
+    }
+
+    pub(crate) fn client(&self) -> &Client {
+        &self.client
     }
 }
 

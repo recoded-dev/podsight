@@ -6,7 +6,7 @@
 
 use std::{
     collections::BTreeMap,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     sync::{Arc, Condvar, Mutex, MutexGuard},
     time::Duration,
@@ -20,6 +20,9 @@ pub const APP: &str = r#""containers":[{"name":"app","image":"shop/app:2"}]"#;
 
 /// Not assigned to a node, and waiting for one since long ago.
 pub const PENDING: &str = r#"{"phase":"Pending"}"#;
+
+/// The kinds with a number of replicas.
+const SCALABLE: [&str; 2] = ["deployments", "widgets"];
 
 pub struct FakeCluster {
     pub url: String,
@@ -56,12 +59,31 @@ struct State {
     /// The part after the path of each request.
     queries: Vec<String>,
     kinds: Vec<Resources>,
+    changed_by_client: Vec<Written>,
+    /// How to answer the next request to change something.
+    refusal: Option<Refusal>,
     /// Knows only the way to find kinds from before Kubernetes 1.26.
     is_old: bool,
     /// How many rows a page of a table has at most.
     page_size: Option<usize>,
     /// Watches can't start from before this version anymore.
     oldest: u64,
+}
+
+/// A request to change something.
+#[derive(Clone, Debug)]
+pub struct Written {
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    pub body: String,
+}
+
+enum Refusal {
+    /// Such as `409 Conflict`, with a message.
+    Status(&'static str, String),
+    /// The change is made, but the connection breaks before the answer.
+    Silence,
 }
 
 /// All resources of a kind that has nothing to do with pods.
@@ -428,6 +450,26 @@ impl FakeCluster {
         self.shared.change(|state| state.forbidden.clear());
     }
 
+    /// Everything that a client tried to change, except for trial runs.
+    pub fn written(&self) -> Vec<Written> {
+        let written = self.shared.lock().changed_by_client.clone();
+        let is_real = |it: &Written| !it.query.contains("dryRun=All");
+        written.into_iter().filter(is_real).collect()
+    }
+
+    /// Answers the next request to change something with an error, such as
+    /// `409 Conflict`.
+    pub fn refuse_next(&self, status: &'static str, message: &str) {
+        let refusal = Refusal::Status(status, message.to_owned());
+        self.shared.change(|state| state.refusal = Some(refusal));
+    }
+
+    /// Breaks the connection of the next request to change something.
+    pub fn hang_up_next(&self) {
+        self.shared
+            .change(|state| state.refusal = Some(Refusal::Silence));
+    }
+
     /// The paths requested so far, without their query.
     pub fn requests(&self) -> Vec<String> {
         self.shared.lock().requests.clone()
@@ -452,6 +494,18 @@ impl FakeCluster {
             .expect("no test thread panicked");
         assert!(!result.timed_out(), "fewer than {count} requests arrived");
     }
+}
+
+/// A kind, and the namespace and name of one resource.
+type Place = (Kind, (String, String));
+
+fn failure(status: &'static str, message: &str) -> (&'static str, String) {
+    let code = &status[..3];
+    let message = message.replace('"', "\\\"");
+    let body = format!(
+        r#"{{"kind":"Status","apiVersion":"v1","status":"Failure","message":"{message}","reason":"","code":{code}}}"#
+    );
+    (status, body)
 }
 
 /// Without columns, it is part of a watch.
@@ -490,6 +544,61 @@ impl State {
         })
     }
 
+    /// The one object that a path is about, and the part of it, such as `scale`.
+    fn find_one<'a>(&self, path: &'a str) -> Option<(Place, &'a str)> {
+        let (path, part) = match path.strip_suffix("/scale") {
+            Some(path) => (path, "scale"),
+            None => (path, ""),
+        };
+        let (list, name) = path.rsplit_once('/')?;
+        let (kind, namespace) = match self.find_kind(list) {
+            Some((place, namespace)) => (Kind::Other(place), namespace),
+            None => {
+                let namespace = list.strip_prefix("/api/v1/namespaces/")?;
+                (Kind::Pod, Some(namespace.strip_suffix("/pods")?))
+            }
+        };
+        let key = (namespace.unwrap_or_default().to_owned(), name.to_owned());
+        let is_there = match kind {
+            Kind::Other(place) => self.kinds[place].objects.contains_key(&key),
+            _ => self.pods.contains_key(&key),
+        };
+        is_there.then_some(((kind, key), part))
+    }
+
+    fn text_of(&self, (kind, key): &Place) -> String {
+        match kind {
+            Kind::Other(place) => self.kinds[*place].objects[key].full.clone(),
+            _ => self.pods[key].clone(),
+        }
+    }
+
+    /// Does what a real cluster would, as far as the tests need it.
+    fn write(&mut self, request: &Written) -> (&'static str, String) {
+        let Some((place, _)) = self.find_one(&request.path) else {
+            return failure("404 Not Found", "not found");
+        };
+        let is_trial = request.query.contains("dryRun=All");
+        let (kind, (namespace, name)) = place.clone();
+        match &*request.method {
+            "DELETE" if !is_trial => {
+                let pod = self.pods.remove(&place.1);
+                if let (Kind::Pod, Some(pod)) = (kind, pod) {
+                    self.record(kind, "DELETED", &namespace, &name, &pod);
+                } else if let Kind::Other(at) = kind
+                    && let Some(object) = self.kinds[at].objects.remove(&place.1)
+                {
+                    self.record_object(kind, "DELETED", &namespace, &name, object);
+                }
+                (
+                    "200 OK",
+                    r#"{"kind":"Status","status":"Success"}"#.to_owned(),
+                )
+            }
+            _ => ("200 OK", self.text_of(&place)),
+        }
+    }
+
     fn answer_table(
         &self,
         place: usize,
@@ -517,7 +626,7 @@ impl State {
 
     /// Which kinds there are, if a path asks for that.
     fn answer_discovery(&self, path: &str) -> Option<String> {
-        const ALL: &str = r#"["get","list","watch"]"#;
+        const ALL: &str = r#"["get","list","watch","update","patch","delete"]"#;
         let mut kinds = vec![
             ("", "v1", "pods", "Pod", true, ALL),
             ("", "v1", "events", "Event", true, ALL),
@@ -554,8 +663,13 @@ impl State {
                 .map(|((group, version), kinds)| {
                     let kinds = kinds.iter().map(|(_, _, plural, name, is_namespaced, verbs)| {
                         let scope = if *is_namespaced { "Namespaced" } else { "Cluster" };
+                        let parts = if SCALABLE.contains(plural) {
+                            r#"{"subresource":"scale","verbs":["get","patch","update"]}"#
+                        } else {
+                            ""
+                        };
                         format!(
-                            r#"{{"resource":"{plural}","responseKind":{{"group":"{group}","version":"{version}","kind":"{name}"}},"scope":"{scope}","verbs":{verbs}}}"#
+                            r#"{{"resource":"{plural}","responseKind":{{"group":"{group}","version":"{version}","kind":"{name}"}},"scope":"{scope}","verbs":{verbs},"subresources":[{parts}]}}"#
                         )
                     });
                     format!(
@@ -593,8 +707,15 @@ impl State {
         let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
         let kinds = groups.get(&(group, version))?;
         let kinds = kinds.iter().map(|(_, _, plural, name, is_namespaced, verbs)| {
+            let scale = if SCALABLE.contains(plural) {
+                format!(
+                    r#",{{"name":"{plural}/scale","singularName":"","namespaced":{is_namespaced},"group":"autoscaling","version":"v1","kind":"Scale","verbs":["get","patch","update"]}}"#
+                )
+            } else {
+                String::new()
+            };
             format!(
-                r#"{{"name":"{plural}","singularName":"","namespaced":{is_namespaced},"kind":"{name}","verbs":{verbs}}}"#
+                r#"{{"name":"{plural}","singularName":"","namespaced":{is_namespaced},"kind":"{name}","verbs":{verbs}}}{scale}"#
             )
         });
         Some(format!(
@@ -717,14 +838,23 @@ impl Shared {
     }
 
     fn answer(&self, mut stream: TcpStream) -> std::io::Result<()> {
-        let mut lines = BufReader::new(stream.try_clone()?).lines();
+        let mut reader = BufReader::new(stream.try_clone()?);
+        let mut lines = reader.by_ref().lines();
         let request = lines.next().transpose()?.unwrap_or_default();
         let mut wants_table = false;
+        let mut length = 0;
         while let Some(line) = lines.next().transpose()?.filter(|line| !line.is_empty()) {
             wants_table |= line.contains("as=Table");
+            if let Some(("content-length", value)) = line.to_lowercase().split_once(": ") {
+                length = value.parse().expect("a length");
+            }
         }
-        let target = request.split(' ').nth(1).unwrap_or_default();
+        let mut words = request.split(' ');
+        let method = words.next().unwrap_or_default();
+        let target = words.next().unwrap_or_default();
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body)?;
 
         let mut state = self.lock();
         if state.is_down {
@@ -737,6 +867,38 @@ impl Shared {
             drop(state);
             let body = r#"{"kind":"Status","apiVersion":"v1","status":"Failure","message":"pods is forbidden: User \"fake-user\"","reason":"Forbidden","code":403}"#;
             return respond(&mut stream, "403 Forbidden", body);
+        }
+        if !matches!(method, "GET" | "") {
+            let written = Written {
+                method: method.to_owned(),
+                path: path.to_owned(),
+                query: query.to_owned(),
+                body: String::from_utf8(body).expect("text"),
+            };
+            state.changed_by_client.push(written.clone());
+            let refusal = state.refusal.take();
+            let (status, answer) = match &refusal {
+                Some(Refusal::Status(status, message)) => failure(status, message),
+                _ => state.write(&written),
+            };
+            drop(state);
+            self.changed.notify_all();
+            return match refusal {
+                Some(Refusal::Silence) => Ok(()),
+                _ => respond(&mut stream, status, &answer),
+            };
+        }
+        if let Some((place, part)) = state.find_one(path) {
+            let mut text = state.text_of(&place);
+            drop(state);
+            if part == "scale" {
+                let replicas = text.split_once(r#""replicas":"#).map_or("0", |(_, rest)| {
+                    let end = rest.find(|it: char| !it.is_ascii_digit());
+                    &rest[..end.unwrap_or(rest.len())]
+                });
+                text = format!(r#"{{"kind":"Scale","spec":{{"replicas":{replicas}}}}}"#);
+            }
+            return respond(&mut stream, "200 OK", &text);
         }
         let (namespace, resource) = path
             .strip_prefix("/api/v1/namespaces/")
@@ -785,7 +947,8 @@ impl Shared {
             _ if resource == Some("events") => Kind::Event,
             _ => {
                 drop(state);
-                return respond(&mut stream, "404 Not Found", "{}");
+                let (status, answer) = failure("404 Not Found", "not found");
+                return respond(&mut stream, status, &answer);
             }
         };
         // Looks like `metadata.name=web`, with the second `=` encoded. If there

@@ -1,0 +1,246 @@
+//! Changes to a cluster. Everything that PodSight changes goes through here.
+//!
+//! The order of the types is the order of the steps: a [`Subject`] is what the
+//! cluster has now, a [`Change`] is what the user wants to do with it, and only
+//! a [`Confirmed`] one can be sent, with [`crate::Backend::change`].
+
+use std::{fmt, time::SystemTime};
+
+use k8s_openapi::{
+    jiff::Timestamp,
+    serde_json::{self, Value, json},
+};
+use kube::{
+    api::{DeleteParams, GetParams, Patch, PatchParams, Preconditions, PropagationPolicy},
+    core::{DynamicObject, Request, Resource},
+};
+
+use crate::{Cluster, Error, ResourceKind, ResourceRef, Result, resources::time};
+
+/// Who made a change, for Kubernetes' own records.
+const MANAGER: &str = "podsight";
+
+/// What the user can do with a resource, in the order of a menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Action {
+    Restart,
+    Scale,
+    Delete,
+}
+
+impl Action {
+    /// What the user wants to do, such as `restart`.
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::Restart => "restart",
+            Self::Scale => "scale",
+            Self::Delete => "delete",
+        }
+    }
+}
+
+/// The kinds that make new pods when the description of their pods changes.
+const RESTARTABLE: [&str; 3] = ["deployments.apps", "statefulsets.apps", "daemonsets.apps"];
+
+pub(crate) fn can_restart(kind: &ResourceKind) -> bool {
+    RESTARTABLE.contains(&&*kind.key())
+}
+
+/// One resource as it is right now, to decide what to do with it.
+#[derive(Clone, Debug)]
+pub struct Subject {
+    /// A change can't end up in another cluster than the one that was asked.
+    cluster: Cluster,
+    about: ResourceRef,
+    /// Another resource can get the same name later, but never this.
+    uid: String,
+    created: Option<SystemTime>,
+    replicas: Option<u32>,
+}
+
+impl Subject {
+    pub fn context(&self) -> &str {
+        self.cluster.context()
+    }
+
+    pub fn about(&self) -> &ResourceRef {
+        &self.about
+    }
+
+    pub fn created(&self) -> Option<SystemTime> {
+        self.created
+    }
+
+    /// How many pods it should have. Only known when asked with
+    /// [`Action::Scale`].
+    pub fn replicas(&self) -> Option<u32> {
+        self.replicas
+    }
+
+    pub fn restart(&self) -> Change {
+        self.change(What::Restart)
+    }
+
+    pub fn scale(&self, replicas: u32) -> Change {
+        self.change(What::Scale { replicas })
+    }
+
+    pub fn delete(&self) -> Change {
+        self.change(What::Delete)
+    }
+
+    fn change(&self, what: What) -> Change {
+        Change {
+            subject: self.clone(),
+            what,
+        }
+    }
+}
+
+/// Something that the user could do. It does nothing by itself.
+#[must_use = "a change has to be confirmed and sent"]
+pub struct Change {
+    subject: Subject,
+    what: What,
+}
+
+enum What {
+    Restart,
+    Scale { replicas: u32 },
+    Delete,
+}
+
+impl What {
+    fn action(&self) -> Action {
+        match self {
+            Self::Restart => Action::Restart,
+            Self::Scale { .. } => Action::Scale,
+            Self::Delete => Action::Delete,
+        }
+    }
+}
+
+impl Change {
+    /// Only call this when the user has seen the context, the namespace and the
+    /// resource, and agreed.
+    pub fn confirm(self) -> Confirmed {
+        Confirmed(self)
+    }
+}
+
+/// A change that the user agreed to. It can't be copied, so it can be sent only
+/// once.
+#[must_use = "a change has to be sent"]
+pub struct Confirmed(Change);
+
+impl fmt::Debug for Confirmed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Change { subject, what } = &self.0;
+        write!(f, "{} {:?}", what.action().verb(), subject.about)
+    }
+}
+
+impl Confirmed {
+    pub(crate) fn cluster(&self) -> &Cluster {
+        &self.0.subject.cluster
+    }
+
+    /// Sends it, and never again: an error can also mean that the answer got
+    /// lost.
+    pub(crate) async fn send(&self) -> Result<()> {
+        let Change { subject, what } = &self.0;
+        let Subject { about, uid, .. } = subject;
+        let cluster = &subject.cluster;
+        if cluster.is_read_only() {
+            return Err(Error::ReadOnly);
+        }
+        let resources = resources(about);
+        let params = PatchParams {
+            field_manager: Some(MANAGER.to_owned()),
+            ..PatchParams::default()
+        };
+        // Kubernetes refuses a patch with another uid than the resource has.
+        let request = match what {
+            What::Restart => {
+                // The same thing as `kubectl rollout restart` does.
+                let now = Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+                let annotations = json!({ "kubectl.kubernetes.io/restartedAt": now });
+                let patch = json!({
+                    "metadata": { "uid": uid },
+                    "spec": { "template": { "metadata": { "annotations": annotations } } },
+                });
+                resources.patch(&about.name, &params, &Patch::Merge(patch))
+            }
+            What::Scale { replicas } => {
+                let patch = json!({
+                    "metadata": { "uid": uid },
+                    "spec": { "replicas": replicas },
+                });
+                let patch = Patch::Merge(patch);
+                resources.patch_subresource("scale", &about.name, &params, &patch)
+            }
+            What::Delete => {
+                let params = DeleteParams {
+                    // What it made goes too, but doesn't have to be gone first.
+                    propagation_policy: Some(PropagationPolicy::Background),
+                    preconditions: Some(Preconditions {
+                        uid: Some(uid.clone()),
+                        resource_version: None,
+                    }),
+                    ..DeleteParams::default()
+                };
+                resources.delete(&about.name, &params)
+            }
+        };
+        let request = request.map_err(kube::Error::BuildRequest)?;
+        // Not `Client::request`, which would log an answer that it can't read.
+        let answer = cluster.client().request_text(request).await;
+        let to_do = || about.to_do(what.action());
+        answer.map_err(|error| Error::of_change(error, to_do))?;
+        Ok(())
+    }
+}
+
+/// Asks what the cluster has now. `action` is what the user wants to do.
+pub(crate) async fn look_up(
+    cluster: &Cluster,
+    about: &ResourceRef,
+    action: Action,
+) -> Result<Subject> {
+    let resources = resources(about);
+    let get = async |request: Result<_, kube::core::request::Error>| -> Result<Value> {
+        let request = request.map_err(kube::Error::BuildRequest)?;
+        let answer = cluster.client().request_text(request).await;
+        let text = answer.map_err(|error| match Error::from(error) {
+            error if error.is_status(404) => Error::Gone,
+            error if error.is_status(403) => Error::Forbidden(about.action()),
+            error => error,
+        })?;
+        serde_json::from_str(&text).map_err(|_| Error::UnknownAnswer)
+    };
+    let object = get(resources.get(&about.name, &GetParams::default())).await?;
+    let replicas = if action == Action::Scale {
+        // Every kind has its own place for the number, except here.
+        let scale = get(resources.get_subresource("scale", &about.name)).await?;
+        let replicas = scale.pointer("/spec/replicas").and_then(Value::as_u64);
+        // Kubernetes leaves out a zero.
+        Some(u32::try_from(replicas.unwrap_or(0)).map_err(|_| Error::UnknownAnswer)?)
+    } else {
+        None
+    };
+    let metadata = |field: &str| object.get("metadata")?.get(field)?.as_str();
+    Ok(Subject {
+        cluster: cluster.clone(),
+        about: about.clone(),
+        uid: metadata("uid").ok_or(Error::UnknownAnswer)?.to_owned(),
+        created: metadata("creationTimestamp").and_then(time),
+        replicas,
+    })
+}
+
+fn resources(about: &ResourceRef) -> Request {
+    Request::new(DynamicObject::url_path(
+        &about.kind.api(),
+        about.namespace(),
+    ))
+}

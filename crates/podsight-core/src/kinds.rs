@@ -4,10 +4,10 @@
 use kube::{
     Client,
     core::ApiResource,
-    discovery::{self, ApiGroup, Discovery, Scope, verbs},
+    discovery::{self, ApiCapabilities, ApiGroup, Discovery, Scope, verbs},
 };
 
-use crate::{Result, status::WITH_HEALTH};
+use crate::{Action, Result, change, status::WITH_HEALTH};
 
 /// The groups that are part of Kubernetes. Everything else was added to the
 /// cluster by someone.
@@ -179,16 +179,32 @@ impl ResourceRef {
 
     /// What needs permission, for messages.
     pub(crate) fn action(&self) -> String {
+        self.with_verb("see")
+    }
+
+    pub(crate) fn to_do(&self, action: Action) -> String {
+        self.with_verb(action.verb())
+    }
+
+    fn with_verb(&self, verb: &str) -> String {
         let noun = self.kind.noun();
         match self.namespace() {
-            Some(namespace) => format!("see the {noun} in namespace {namespace}"),
-            None => format!("see the {noun}"),
+            Some(namespace) => format!("{verb} the {noun} in namespace {namespace}"),
+            None => format!("{verb} the {noun}"),
         }
     }
 }
 
+/// A kind that a cluster has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundKind {
+    pub kind: ResourceKind,
+    /// What the cluster can do with it. The user may not be allowed to.
+    pub actions: Vec<Action>,
+}
+
 /// Finds all kinds that can be listed and followed, sorted by name.
-pub(crate) async fn discover(client: Client) -> Result<Vec<ResourceKind>> {
+pub(crate) async fn discover(client: Client) -> Result<Vec<FoundKind>> {
     let mut kinds: Vec<_> = match Discovery::new(client.clone()).run_aggregated().await {
         Ok(found) if found.groups().next().is_some() => found.groups().flat_map(kinds_in).collect(),
         // Before Kubernetes 1.26, the answer has another form, which kube-rs
@@ -206,25 +222,48 @@ pub(crate) async fn discover(client: Client) -> Result<Vec<ResourceKind>> {
         }
     };
     // Events are in two groups. They are the same ones.
-    kinds.retain(|kind| kind.group != "events.k8s.io");
-    kinds.sort_by(|a, b| (&a.name, &a.group).cmp(&(&b.name, &b.group)));
+    kinds.retain(|it| it.kind.group != "events.k8s.io");
+    kinds.sort_by(|a, b| (&a.kind.name, &a.kind.group).cmp(&(&b.kind.name, &b.kind.group)));
     Ok(kinds)
 }
 
-fn kinds_in(group: &ApiGroup) -> Vec<ResourceKind> {
+fn kinds_in(group: &ApiGroup) -> Vec<FoundKind> {
     let resources = group.resources_by_stability().into_iter();
     resources
         .filter(|(_, can)| {
             can.supports_operation(verbs::LIST) && can.supports_operation(verbs::WATCH)
         })
-        .map(|(kind, can)| ResourceKind {
-            group: kind.group,
-            version: kind.version,
-            plural: kind.plural,
-            name: kind.kind,
-            is_namespaced: can.scope == Scope::Namespaced,
+        .map(|(kind, can)| {
+            let kind = ResourceKind {
+                group: kind.group,
+                version: kind.version,
+                plural: kind.plural,
+                name: kind.kind,
+                is_namespaced: can.scope == Scope::Namespaced,
+            };
+            FoundKind {
+                actions: actions(&kind, &can),
+                kind,
+            }
         })
         .collect()
+}
+
+fn actions(kind: &ResourceKind, can: &ApiCapabilities) -> Vec<Action> {
+    let can_scale = |(part, can): &(ApiResource, ApiCapabilities)| {
+        part.plural == "scale" && can.supports_operation(verbs::PATCH)
+    };
+    let mut actions = Vec::new();
+    if change::can_restart(kind) && can.supports_operation(verbs::PATCH) {
+        actions.push(Action::Restart);
+    }
+    if can.subresources.iter().any(can_scale) {
+        actions.push(Action::Scale);
+    }
+    if can.supports_operation(verbs::DELETE) {
+        actions.push(Action::Delete);
+    }
+    actions
 }
 
 #[cfg(test)]

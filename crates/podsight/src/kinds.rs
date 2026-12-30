@@ -65,7 +65,7 @@ impl Kinds {
             this.update(cx, |this, cx| {
                 match kinds {
                     Ok(kinds) => {
-                        this.all = kinds;
+                        this.all = kinds.into_iter().map(|found| found.kind).collect();
                         this.problem = None;
                     }
                     // What was there before is still a good guess.

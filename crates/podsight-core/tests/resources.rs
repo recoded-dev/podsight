@@ -4,7 +4,9 @@ mod fake_cluster;
 mod support;
 
 use fake_cluster::FakeCluster;
-use podsight_core::{ResourceKind, ResourceRef, ResourceRow, Watch, WatchState, WatchedList};
+use podsight_core::{
+    Action, ResourceKind, ResourceRef, ResourceRow, Watch, WatchState, WatchedList,
+};
 use support::{connect, wait};
 
 const PATH: &str = "/apis/example.com/v1/widgets";
@@ -58,12 +60,14 @@ fn finds_the_kinds_that_can_be_followed() {
     let (server, backend, cluster) = connect(start());
     server.add_kind("v1", "nodes", "Node", false, &[("Name", "string")]);
     let kinds = wait(backend.discover(&cluster)).expect("kinds");
-    let keys: Vec<_> = kinds.iter().map(ResourceKind::key).collect();
+    let keys: Vec<_> = kinds.iter().map(|it| it.kind.key()).collect();
     // Without the metrics, which can't be followed, and without the second
     // group that has the same events.
     assert_eq!(keys, ["events", "nodes", "pods", "widgets.example.com"]);
-    assert_eq!(kinds[3], widget());
-    assert!(!kinds[1].is_namespaced);
+    assert_eq!(kinds[3].kind, widget());
+    assert!(!kinds[1].kind.is_namespaced);
+    assert_eq!(kinds[1].actions, [Action::Delete]);
+    assert_eq!(kinds[3].actions, [Action::Scale, Action::Delete]);
 
     // Before version 1.26, Kubernetes has to be asked for each group. One that
     // doesn't answer should not hide the others.

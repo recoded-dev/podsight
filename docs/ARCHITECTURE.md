@@ -46,6 +46,19 @@ After any error the task starts over with a complete list. kube-rs could often c
 
 A connection can also die silently, for example when the computer sleeps. PodSight starts a new watch request every 30 seconds, so it notices this in about a minute. The kube-rs default would take about five.
 
+## Changes
+
+`Backend::change` is the only way to change a cluster, see [ADR 6](adr/0006-changes.md). The steps before it each have a type, so none can be skipped:
+
+```text
+Backend::look_up ──► Subject ──► Change ──► Confirmed ──► Backend::change
+ what is there now    what to do with it     the user agreed
+```
+
+`look_up` asks for the resource again instead of using what is on screen, which can be out of date. A `Subject` holds its connection and the `uid` of the resource, so a change can't reach another cluster or another resource with the same name. A connection starts read-only unless its context starts with `kind-`, and refuses changes by itself.
+
+A change that got no answer may have been made. `Error::of_change` tells that apart from one that never arrived.
+
 ## Window
 
 `Workspaces` is the root view: the strip on the left and the workspace in front. The other workspaces keep their entities, so their watches go on and they are current when the user comes back. A `Workspace` passes on a change in the background only when the strip shows something different, because every notification draws the window again. Only the workspace in front may take the focus.
