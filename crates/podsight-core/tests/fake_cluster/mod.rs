@@ -179,6 +179,14 @@ impl FakeCluster {
             .change(|state| state.put(namespace, name, spec, status));
     }
 
+    /// `labels` looks like `"app":"web"`.
+    pub fn put_pod_with_labels(&self, namespace: &str, name: &str, labels: &str, status: &str) {
+        self.shared.change(|state| {
+            let labels = format!(r#""labels":{{{labels}}},"#);
+            state.put_pod(namespace, name, &labels, APP, status);
+        });
+    }
+
     /// Adds a kind of resource, such as `apps/v1`, `deployments` and
     /// `Deployment`. Each column has a name and a type. A `+` before the name
     /// means that `kubectl` only shows it with `-o wide`.
@@ -624,6 +632,10 @@ impl State {
     }
 
     fn put(&mut self, namespace: &str, name: &str, spec: &str, status: &str) {
+        self.put_pod(namespace, name, "", spec, status);
+    }
+
+    fn put_pod(&mut self, namespace: &str, name: &str, labels: &str, spec: &str, status: &str) {
         if !self.namespaces.contains_key(namespace) {
             let version = self.version + 1;
             let object = format!(
@@ -639,7 +651,7 @@ impl State {
             r#""nodeName":"worker","#
         };
         let pod = format!(
-            r#"{{"apiVersion":"v1","kind":"Pod","metadata":{{"name":"{name}","namespace":"{namespace}","uid":"uid-of-{name}","resourceVersion":"{version}","creationTimestamp":"2026-01-01T00:00:00Z"}},"spec":{{{node}{spec}}},"status":{status}}}"#
+            r#"{{"apiVersion":"v1","kind":"Pod","metadata":{{{labels}"name":"{name}","namespace":"{namespace}","uid":"uid-of-{name}","resourceVersion":"{version}","creationTimestamp":"2026-01-01T00:00:00Z"}},"spec":{{{node}{spec}}},"status":{status}}}"#
         );
         let key = (namespace.to_owned(), name.to_owned());
         let is_new = self.pods.insert(key, pod.clone()).is_none();
@@ -766,9 +778,23 @@ impl Shared {
         };
         // Looks like `metadata.name=web`, with the second `=` encoded. If there
         // are several, only the last one counts.
-        let selector = query
-            .split('&')
-            .find_map(|pair| pair.strip_prefix("fieldSelector="))
+        let find = |name: &str| {
+            let mut pairs = query.split('&').filter_map(|pair| pair.split_once('='));
+            pairs.find_map(|(key, value)| (key == name).then_some(value))
+        };
+        // These are looked up in the text of the object.
+        let of_node = find("fieldSelector").and_then(|it| it.strip_prefix("spec.nodeName%3D"));
+        let label = find("labelSelector").and_then(|it| it.split_once("%3D"));
+        let texts = [
+            of_node.map(|node| format!(r#""nodeName":"{node}""#)),
+            label.map(|(name, value)| format!(r#""{name}":"{value}""#)),
+        ];
+        let has_texts = |object: &str| {
+            let mut texts = texts.iter().flatten();
+            texts.all(|text| object.contains(text))
+        };
+        let selector = find("fieldSelector")
+            .filter(|_| of_node.is_none())
             .and_then(|selector| selector.rsplit_once("%3D"))
             .map(|(_, value)| value);
         let is_included = |in_namespace: &str, selected_by: &str| {
@@ -791,7 +817,9 @@ impl Shared {
                 Kind::Namespace => ("Namespace", state.namespaces.values().cloned().collect()),
                 Kind::Pod => {
                     let pods = state.pods.iter();
-                    let pods = pods.filter(|((namespace, name), _)| is_included(namespace, name));
+                    let pods = pods
+                        .filter(|((namespace, name), _)| is_included(namespace, name))
+                        .filter(|(_, pod)| has_texts(pod));
                     ("Pod", pods.map(|(_, pod)| pod.clone()).collect())
                 }
                 Kind::Other(place) => {
@@ -832,6 +860,7 @@ impl Shared {
                 .changes
                 .iter()
                 .filter(|change| change.kind == kind && change.version > seen)
+                .filter(|change| kind != Kind::Pod || has_texts(&change.object.full))
                 .filter(|change| {
                     change.event == "BOOKMARK"
                         || is_included(&change.namespace, &change.selected_by)

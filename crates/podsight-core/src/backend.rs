@@ -17,8 +17,8 @@ use tokio::{
 use kube::Client;
 
 use crate::{
-    Contexts, Error, LogSource, LogStream, Manifest, PodDetails, PodEvent, PodUsage, PodWatch,
-    ResourceDetails, ResourceKind, ResourceRef, ResourceRow, Result, Watch, kinds, logs,
+    Contexts, Error, LogSource, LogStream, Manifest, PodDetails, PodEvent, PodFilter, PodUsage,
+    PodWatch, ResourceDetails, ResourceKind, ResourceRef, ResourceRow, Result, Watch, kinds, logs,
     shell_path::ShellPath, usage, watch,
 };
 
@@ -129,6 +129,12 @@ impl Backend {
     pub fn watch_pods(&self, cluster: &Cluster, namespace: Option<&str>) -> PodWatch {
         let client = cluster.client.clone();
         watch::pods(&self.runtime, client, namespace, self.list_limit(cluster))
+    }
+
+    /// Follows the pods that another resource is about.
+    pub fn watch_pods_of(&self, cluster: &Cluster, filter: &PodFilter) -> PodWatch {
+        let (client, limit) = (cluster.client.clone(), self.list_limit(cluster));
+        watch::pods_of(&self.runtime, client, filter, limit)
     }
 
     /// Follows one pod. The list is empty when the pod doesn't exist.

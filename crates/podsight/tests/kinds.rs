@@ -2,10 +2,12 @@
 
 mod support;
 
+use std::time::{Duration, Instant};
+
 use gpui_kit::{AnyWindowHandle, ElementId, TestAppContext, test::TestWindowExt};
 use support::{
     click, contexts,
-    fake_cluster::{FakeCluster, RUNNING},
+    fake_cluster::{CRASHING, FakeCluster, RUNNING},
     label, open, press, wait_for_label, with_window,
 };
 
@@ -53,7 +55,7 @@ fn start() -> FakeCluster {
 
 /// The sidebar has no ids of its own, so this goes by what it says.
 fn click_label(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         cx.run_until_parked();
         let is_done = with_window(cx, window, |window, cx| {
@@ -73,11 +75,8 @@ fn click_label(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
             cx.run_until_parked();
             return;
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "no {text:?} in the sidebar"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(Instant::now() < deadline, "no {text:?} in the sidebar");
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -304,4 +303,88 @@ async fn deployments_that_need_attention_come_first(cx: &mut TestAppContext) {
     put("web", 3, "True");
     wait_for_label(cx, window, "details-status", "Ready");
     assert_eq!(label(cx, window, "explanation"), "");
+}
+
+#[gpui_kit::test]
+async fn a_service_is_explained_by_its_pods(cx: &mut TestAppContext) {
+    let server = start();
+    server.add_kind("v1", "services", "Service", true, &[("Name", "string")]);
+    let spec = r#""spec":{"selector":{"app":"api"},"ports":[{"port":80,"targetPort":8080,"protocol":"TCP"}]}"#;
+    server.put_object("services", "shop", "api", r#""api""#, "", spec);
+    let window = open_cluster(cx, &server).await;
+    server.put_pod_with_labels("blog", "elsewhere", r#""app":"api""#, RUNNING);
+    click_label(cx, window, "Services");
+    wait_for_label(cx, window, "count", "1");
+    click(cx, window, ("row", 0_usize));
+    wait_for_label(
+        cx,
+        window,
+        "explanation",
+        "No pods belong to this Service. ",
+    );
+    assert_eq!(label(cx, window, "pods-note"), "None.");
+    assert_eq!(
+        label(cx, window, ("port", 0_usize)),
+        "80 → port 8080 of its pods, TCP"
+    );
+
+    server.put_pod_with_labels("shop", "api-1", r#""app":"api""#, CRASHING);
+    wait_for_label(cx, window, ("pod", 0_usize), "api-1, CrashLoopBackOff");
+    assert!(label(cx, window, "explanation").starts_with("None of its pods is ready. "));
+    server.put_pod_with_labels("shop", "api-0", r#""app":"api""#, RUNNING);
+    wait_for_label(cx, window, ("pod", 1_usize), "api-0, Running");
+    assert_eq!(label(cx, window, "explanation"), "");
+}
+
+#[gpui_kit::test]
+async fn an_ingress_shows_which_service_is_missing(cx: &mut TestAppContext) {
+    let server = start();
+    server.add_kind("v1", "services", "Service", true, &[("Name", "string")]);
+    let (group, name) = ("networking.k8s.io/v1", [("Name", "string")]);
+    server.add_kind(group, "ingresses", "Ingress", true, &name);
+    let rules = r#""spec":{"rules":[{"host":"example.com","http":{"paths":[{"path":"/","backend":{"service":{"name":"web","port":{"number":80}}}}]}}]}"#;
+    server.put_object("ingresses", "shop", "door", r#""door""#, "", rules);
+    let window = open_cluster(cx, &server).await;
+    click_label(cx, window, "Ingresses");
+    wait_for_label(cx, window, "count", "1");
+    click(cx, window, ("row", 0_usize));
+    let title = "The Service “web” does not exist. ";
+    wait_for_label(cx, window, "explanation", title);
+    let route = "http://example.com/ → web, port 80";
+    assert_eq!(
+        label(cx, window, ("route", 0_usize)),
+        format!("{route} (does not exist)")
+    );
+    server.put("services", "shop", "web", r#""web""#);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !label(cx, window, "explanation").is_empty() {
+        assert!(Instant::now() < deadline, "it still says that");
+        std::thread::sleep(Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+    assert_eq!(label(cx, window, ("route", 0_usize)), route);
+}
+
+#[gpui_kit::test]
+async fn secrets_are_revealed_one_value_at_a_time(cx: &mut TestAppContext) {
+    let server = start();
+    server.add_kind("v1", "secrets", "Secret", true, &[("Name", "string")]);
+    // `hunter2` and `me`, in base64.
+    let data = r#""data":{"password":"aHVudGVyMg==","user":"bWU="}"#;
+    server.put_object("secrets", "shop", "login", r#""login""#, "", data);
+    let window = open_cluster(cx, &server).await;
+    click_label(cx, window, "Secrets");
+    wait_for_label(cx, window, "count", "1");
+    click(cx, window, ("row", 0_usize));
+    wait_for_label(cx, window, "entry-password", "password: hidden");
+
+    click(cx, window, "show-user");
+    wait_for_label(cx, window, "entry-user", "user: me");
+    assert_eq!(label(cx, window, "entry-password"), "password: hidden");
+    click(cx, window, "show-user");
+    wait_for_label(cx, window, "entry-user", "user: hidden");
+    click(cx, window, "copy-password");
+    let copied = cx.read_from_clipboard().and_then(|copied| copied.text());
+    assert_eq!(copied.as_deref(), Some("hunter2"));
+    assert_eq!(label(cx, window, "entry-password"), "password: hidden");
 }

@@ -1,4 +1,4 @@
-use std::{rc::Rc, sync::Arc, time::SystemTime};
+use std::{collections::BTreeSet, rc::Rc, sync::Arc, time::SystemTime};
 
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
@@ -16,13 +16,14 @@ use gpui_kit::{
     prelude::*,
 };
 use podsight_core::{
-    Backend, Cluster, Health, PodDetails, PodEvent, PodUsage, ResourceDetails, ResourceKind,
-    ResourceRef, Watch, WatchState, WatchedList, newest_first,
+    Backend, Cluster, Content, Health, PodDetails, PodEvent, PodFilter, PodRow, PodUsage,
+    ResourceDetails, ResourceKind, ResourceRef, ResourceRow, Watch, WatchState, WatchedList,
+    newest_first,
 };
 
 use crate::{
-    event_row::event_row, log_view::LogView, overview::section,
-    resource_overview::resource_overview, text::LINE_HEIGHT, yaml_view::YamlView,
+    event_row::event_row, log_view::LogView, overview::section, text::LINE_HEIGHT,
+    yaml_view::YamlView,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +63,13 @@ pub struct DetailsView {
     pub(crate) is_deleted: bool,
     state: WatchState,
     /// Missing until it is known which resource has this name.
-    pub(crate) events: Option<Events>,
+    pub(crate) events: Option<Related<PodEvent, String>>,
+    /// Those that a Service, a workload or a node is about.
+    pub(crate) pods: Option<Related<PodRow, PodFilter>>,
+    /// To see whether those of an Ingress exist.
+    pub(crate) services: Option<Related<ResourceRow>>,
+    /// The values of a Secret that the user wants to see.
+    pub(crate) revealed: BTreeSet<String>,
     /// Only pods have this.
     pub(crate) usage: WatchedList<PodUsage>,
     page: Page,
@@ -91,11 +98,51 @@ impl Details {
     }
 }
 
-pub(crate) struct Events {
-    /// What they are about.
-    uid: String,
-    pub list: WatchedList<PodEvent>,
+/// A list that belongs to the resource, such as its events.
+pub(crate) struct Related<T, About = ()> {
+    /// Another one needs another list.
+    about: About,
+    pub list: WatchedList<T>,
     _watching: Task<()>,
+}
+
+impl<T: Send + Sync + 'static, About> Related<T, About> {
+    /// `change` puts a new list in its place.
+    fn new(
+        about: About,
+        mut watch: Watch<T>,
+        change: fn(&mut DetailsView, WatchedList<T>),
+        cx: &Context<DetailsView>,
+    ) -> Self {
+        Self {
+            about,
+            list: WatchedList {
+                items: Vec::new(),
+                state: WatchState::Loading,
+            },
+            _watching: cx.spawn(async move |this, cx| {
+                while let Some(list) = watch.next().await {
+                    let update = this.update(cx, |this, cx| {
+                        change(this, list);
+                        cx.notify();
+                    });
+                    if update.is_err() {
+                        return;
+                    }
+                }
+            }),
+        }
+    }
+
+    /// The items, once they are known.
+    pub fn known(&self) -> Option<&[Arc<T>]> {
+        let is_known = match self.list.state {
+            WatchState::Live | WatchState::Incomplete { .. } => true,
+            WatchState::Reconnecting { .. } => !self.list.items.is_empty(),
+            WatchState::Loading | WatchState::Stopped { .. } => false,
+        };
+        is_known.then_some(&self.list.items)
+    }
 }
 
 pub enum DetailsEvent {
@@ -141,6 +188,9 @@ impl DetailsView {
             is_deleted: false,
             state: WatchState::Loading,
             events: None,
+            pods: None,
+            services: None,
+            revealed: BTreeSet::new(),
             usage: WatchedList {
                 items: Vec::new(),
                 state: WatchState::Loading,
@@ -184,6 +234,12 @@ impl DetailsView {
             self.watch_events(details.uid(), cx);
             if let (Some(logs), Details::Pod(pod)) = (&self.logs, &details) {
                 logs.update(cx, |logs, cx| logs.set_pod(pod, window, cx));
+            }
+            if let Details::Other(other) = &details {
+                self.watch_pods(other.pods.as_ref(), cx);
+                if matches!(other.content, Some(Content::Ingress(_))) {
+                    self.watch_services(cx);
+                }
             }
             self.details = Some(details);
         }
@@ -289,31 +345,63 @@ impl DetailsView {
     }
 
     fn watch_events(&mut self, uid: &str, cx: &Context<Self>) {
-        if self.events.as_ref().is_some_and(|events| events.uid == uid) {
+        if self.events.as_ref().is_some_and(|it| it.about == uid) {
             return;
         }
-        let mut events = self.backend.watch_events(&self.cluster, &self.about, uid);
-        self.events = Some(Events {
-            uid: uid.to_owned(),
-            list: WatchedList {
-                items: Vec::new(),
-                state: WatchState::Loading,
-            },
-            _watching: cx.spawn(async move |this, cx| {
-                while let Some(mut list) = events.next().await {
-                    list.items = newest_first(list.items);
-                    let update = this.update(cx, |this, cx| {
-                        if let Some(events) = &mut this.events {
-                            events.list = list;
-                            cx.notify();
-                        }
-                    });
-                    if update.is_err() {
-                        return;
-                    }
+        // Someone may have put other values in it.
+        self.revealed.clear();
+        let watch = self.backend.watch_events(&self.cluster, &self.about, uid);
+        let change = |this: &mut Self, mut list: WatchedList<PodEvent>| {
+            list.items = newest_first(list.items);
+            if let Some(events) = &mut this.events {
+                events.list = list;
+            }
+        };
+        self.events = Some(Related::new(uid.to_owned(), watch, change, cx));
+    }
+
+    fn watch_pods(&mut self, filter: Option<&PodFilter>, cx: &Context<Self>) {
+        if self.pods.as_ref().map(|it| &it.about) == filter {
+            return;
+        }
+        self.pods = filter.map(|filter| {
+            let watch = self.backend.watch_pods_of(&self.cluster, filter);
+            let change = |this: &mut Self, list| {
+                if let Some(pods) = &mut this.pods {
+                    pods.list = list;
                 }
-            }),
+            };
+            Related::new(filter.clone(), watch, change, cx)
         });
+    }
+
+    fn watch_services(&mut self, cx: &Context<Self>) {
+        if self.services.is_some() {
+            return;
+        }
+        let kind = ResourceKind::service();
+        let namespace = Some(&*self.about.namespace);
+        let watch = self
+            .backend
+            .watch_resources(&self.cluster, &kind, namespace);
+        let change = |this: &mut Self, list| {
+            if let Some(services) = &mut this.services {
+                services.list = list;
+            }
+        };
+        self.services = Some(Related::new((), watch, change, cx));
+    }
+
+    /// Of a ConfigMap or a Secret.
+    pub(crate) fn value_of(&self, name: &str) -> Option<String> {
+        let Some(Details::Other(other)) = &self.details else {
+            return None;
+        };
+        let Some(Content::Entries(entries)) = &other.content else {
+            return None;
+        };
+        let entry = entries.iter().find(|entry| entry.name == name)?;
+        entry.text().map(str::to_owned)
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -448,7 +536,7 @@ impl DetailsView {
                         match details {
                             Details::Pod(pod) => overview.child(self.pod_overview(pod, cx)),
                             Details::Other(other) => {
-                                overview.child(resource_overview(other, now, cx))
+                                overview.child(self.resource_overview(other, now, cx))
                             }
                         }
                         .children(self.events_section(now, cx))

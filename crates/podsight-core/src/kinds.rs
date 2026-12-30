@@ -117,6 +117,10 @@ impl ResourceKind {
         !BUILT_IN.contains(&self.group.as_str())
     }
 
+    pub fn service() -> Self {
+        Self::new("", "v1", "services", "Service", true)
+    }
+
     /// Whether its resources can need attention, as far as PodSight knows.
     pub fn has_health(&self) -> bool {
         *self == Self::pod() || WITH_HEALTH.contains(&&*self.key())

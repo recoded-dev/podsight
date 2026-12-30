@@ -1,14 +1,20 @@
 //! What the details show about a resource of any kind.
 
+use std::{sync::Arc, time::SystemTime};
+
 use k8s_openapi::serde_json::Value;
 
-use crate::{ResourceKind, ResourceRow, manifest::LAST_APPLIED, table::TableRow};
+use crate::{
+    Content, Explanation, PodFilter, PodRow, ResourceKind, ResourceRow, manifest::LAST_APPLIED,
+    table::TableRow,
+};
 
 /// Longer values are for the YAML.
 const LONGEST: usize = 300;
 
 /// Leaves out everything that isn't shown, because an object can contain
-/// passwords. That goes for all of a Secret's values.
+/// passwords. The values of a Secret are here, but can't be printed by
+/// accident.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResourceDetails {
     /// With all columns of a list, also those that a list leaves out.
@@ -20,6 +26,10 @@ pub struct ResourceDetails {
     pub labels: Vec<(String, String)>,
     pub annotations: Vec<(String, String)>,
     pub conditions: Vec<Condition>,
+    /// Only for kinds that PodSight knows more about.
+    pub content: Option<Content>,
+    /// Its pods, if it is about any.
+    pub pods: Option<PodFilter>,
 }
 
 /// Something that is true or not about a resource. Whether that is good
@@ -54,6 +64,26 @@ impl ResourceDetails {
                 .filter(|(name, _)| name != LAST_APPLIED)
                 .collect(),
             conditions: conditions(object),
+            content: Content::of(kind, object),
+            pods: PodFilter::of(kind, object),
+        }
+    }
+
+    /// What is wrong, if anything is. `pods` are its own and `services` those
+    /// in its namespace, once they are known.
+    pub fn explanation(
+        &self,
+        pods: Option<&[Arc<PodRow>]>,
+        services: Option<&[Arc<ResourceRow>]>,
+        now: SystemTime,
+    ) -> Option<Explanation> {
+        if let Some(status) = &self.row.status {
+            return status.explanation(now).cloned();
+        }
+        match self.content.as_ref()? {
+            Content::Service(service) => service.explain(self.row.created, pods, now),
+            Content::Ingress(ingress) => ingress.explain(services?),
+            Content::Entries(_) => None,
         }
     }
 }
@@ -152,12 +182,15 @@ mod tests {
     }
 
     #[test]
-    fn values_of_a_secret_are_not_kept() {
+    fn values_of_a_secret_are_not_printed() {
         let object = json!({
             "metadata": { "name": "login" },
             "data": { "password": "aHVudGVyMg==" },
         });
-        let details = ResourceDetails::new(&table::row(&[("Data", 1.into())], object), &kind());
-        assert!(!format!("{details:?}").contains("aHVudGVyMg"));
+        let kind = ResourceKind::new("", "v1", "secrets", "Secret", true);
+        let details = ResourceDetails::new(&table::row(&[("Data", 1.into())], object), &kind);
+        assert!(details.content.is_some());
+        let printed = format!("{details:?}");
+        assert!(!printed.contains("aHVudGVyMg") && !printed.contains("hunter2"));
     }
 }

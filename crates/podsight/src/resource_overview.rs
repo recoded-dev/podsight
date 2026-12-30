@@ -1,105 +1,124 @@
-//! The details of a resource that PodSight has no special code for.
+//! The details of everything but pods. Most of it works for every kind, also for
+//! those that PodSight has never heard of.
 
 use std::time::SystemTime;
 
 use gpui_kit::{
-    App, IntoElement, ParentElement, Role, SharedString, Styled,
+    App, Context, IntoElement, ParentElement, Role, SharedString, Styled,
     base::TestSupportExt,
     component::{ActiveTheme, IconName, Sizable, StyledExt, tag::Tag},
     div,
     prelude::*,
 };
-use podsight_core::{Cell, Condition, ResourceDetails};
+use podsight_core::{Cell, Condition, Content, ResourceDetails};
 
 use crate::{
+    content_view::{ingress_section, pods_section, service_sections},
+    details_view::DetailsView,
     explanation_box::explanation_box,
     overview::{fact, section, status_fact},
     text::{line_icon, text},
 };
 
-pub fn resource_overview(
-    details: &ResourceDetails,
-    now: SystemTime,
-    cx: &App,
-) -> impl IntoElement + use<> {
-    let row = &details.row;
-    let status = row.status.as_ref();
-    let cells = row.columns.iter().zip(&row.cells);
-    // Ours says more.
-    let cells = cells.filter(|(column, _)| status.is_none() || column.name != "Status");
-    let cells = cells.map(|(column, cell)| {
-        let value = cell.text(now);
-        let value = if matches!(cell, Cell::Time(_)) {
-            format!("{value} ago")
-        } else {
-            value
-        };
-        (column.name.clone(), value)
-    });
-    let age = row
-        .age(now)
-        .map(|age| ("Created".to_owned(), format!("{age} ago")));
-    let owner = details.owner.clone();
-    let owner = owner.map(|owner| ("Created by".to_owned(), owner));
-    let facts = cells.filter(|(_, value)| !value.is_empty());
-    let facts = facts.chain(age).chain(owner).enumerate();
-    div()
-        .v_flex()
-        .gap_5()
-        .children(
-            status
-                .and_then(|status| status.explanation(now))
-                .map(|explanation| explanation_box(explanation, |_, _, _| {}, cx)),
-        )
-        .child(
-            div()
-                .v_flex()
-                .gap_1()
-                .children(status.map(|status| status_fact(status.health(now), &status.text, cx)))
-                .children(facts.map(|(place, (name, value))| {
-                    let value = div()
-                        .id(("fact", place))
-                        .test_support()
-                        .aria_label(format!("{name}: {value}"))
-                        .child(text("value", value));
-                    fact(name, value, cx)
-                })),
-        )
-        .when(!details.conditions.is_empty(), |overview| {
-            let conditions = details.conditions.iter().map(|it| condition_row(it, cx));
-            overview
-                .child(section("Conditions", cx).child(div().v_flex().gap_1().children(conditions)))
-        })
-        .when(!details.labels.is_empty(), |overview| {
-            let labels = details.labels.iter().map(|(name, value)| {
-                let label = if value.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{name}={value}")
-                };
-                Tag::secondary().small().max_w_full().child(label)
-            });
-            overview.child(
-                section("Labels", cx).child(div().h_flex().flex_wrap().gap_1().children(labels)),
+impl DetailsView {
+    pub(crate) fn resource_overview(
+        &self,
+        details: &ResourceDetails,
+        now: SystemTime,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let row = &details.row;
+        let status = row.status.as_ref();
+        let cells = row.columns.iter().zip(&row.cells);
+        // Ours says more.
+        let cells = cells.filter(|(column, _)| status.is_none() || column.name != "Status");
+        let cells = cells.map(|(column, cell)| {
+            let value = cell.text(now);
+            let value = if matches!(cell, Cell::Time(_)) {
+                format!("{value} ago")
+            } else {
+                value
+            };
+            (column.name.clone(), value)
+        });
+        let age = row
+            .age(now)
+            .map(|age| ("Created".to_owned(), format!("{age} ago")));
+        let owner = details.owner.clone();
+        let owner = owner.map(|owner| ("Created by".to_owned(), owner));
+        let facts = cells.filter(|(_, value)| !value.is_empty());
+        let facts = facts.chain(age).chain(owner).enumerate();
+        let pods = self.pods.as_ref();
+        let services = self.services.as_ref().and_then(|it| it.known());
+        let explanation = details.explanation(pods.and_then(|it| it.known()), services, now);
+        div()
+            .v_flex()
+            .gap_5()
+            .children(
+                explanation.map(|explanation| explanation_box(&explanation, |_, _, _| {}, cx)),
             )
-        })
-        .when(!details.annotations.is_empty(), |overview| {
-            let annotations = details.annotations.iter().enumerate();
-            overview.child(section("Annotations", cx).children(annotations.map(
-                |(place, (name, value))| {
-                    div()
-                        .id(("annotation", place))
-                        .v_flex()
-                        .text_sm()
-                        .child(
-                            div()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(name.clone()),
-                        )
-                        .child(text("value", value.clone()))
-                },
-            )))
-        })
+            .child(
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .children(
+                        status.map(|status| status_fact(status.health(now), &status.text, cx)),
+                    )
+                    .children(facts.map(|(place, (name, value))| {
+                        let value = div()
+                            .id(("fact", place))
+                            .test_support()
+                            .aria_label(format!("{name}: {value}"))
+                            .child(text("value", value));
+                        fact(name, value, cx)
+                    })),
+            )
+            .children(details.content.as_ref().map(|content| match content {
+                Content::Service(service) => service_sections(service, cx).into_any_element(),
+                Content::Ingress(ingress) => {
+                    ingress_section(ingress, services, cx).into_any_element()
+                }
+                Content::Entries(entries) => self.entries_section(entries, cx).into_any_element(),
+            }))
+            .children(pods.map(|pods| pods_section(&pods.list, now, cx)))
+            .when(!details.conditions.is_empty(), |overview| {
+                let conditions = details.conditions.iter().map(|it| condition_row(it, cx));
+                overview.child(
+                    section("Conditions", cx).child(div().v_flex().gap_1().children(conditions)),
+                )
+            })
+            .when(!details.labels.is_empty(), |overview| {
+                let labels = details.labels.iter().map(|(name, value)| {
+                    let label = if value.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{name}={value}")
+                    };
+                    Tag::secondary().small().max_w_full().child(label)
+                });
+                overview.child(
+                    section("Labels", cx)
+                        .child(div().h_flex().flex_wrap().gap_1().children(labels)),
+                )
+            })
+            .when(!details.annotations.is_empty(), |overview| {
+                let annotations = details.annotations.iter().enumerate();
+                overview.child(section("Annotations", cx).children(annotations.map(
+                    |(place, (name, value))| {
+                        div()
+                            .id(("annotation", place))
+                            .v_flex()
+                            .text_sm()
+                            .child(
+                                div()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(name.clone()),
+                            )
+                            .child(text("value", value.clone()))
+                    },
+                )))
+            })
+    }
 }
 
 /// Doesn't say whether it is good, because that depends on the condition.

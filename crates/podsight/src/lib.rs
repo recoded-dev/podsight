@@ -3,6 +3,7 @@
 mod amount;
 mod cluster_picker;
 mod cluster_view;
+mod content_view;
 mod details_view;
 mod event_row;
 mod explanation_box;

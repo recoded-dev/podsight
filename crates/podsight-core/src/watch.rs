@@ -18,8 +18,8 @@ use tokio::{
 };
 
 use crate::{
-    Error, Manifest, PodDetails, PodEvent, PodRow, ResourceDetails, ResourceKind, ResourceRef,
-    ResourceRow, Result,
+    Error, Manifest, PodDetails, PodEvent, PodFilter, PodRow, ResourceDetails, ResourceKind,
+    ResourceRef, ResourceRow, Result,
     table::{self, TableRow},
 };
 
@@ -174,7 +174,37 @@ pub(crate) fn pods(
             "list pods in all namespaces. Choose one namespace instead".to_owned(),
         ),
     };
-    start(runtime, api, action, None, limit, |pod: &Pod| {
+    let all = watcher::Config::default();
+    start(runtime, api, action, all, limit, |pod: &Pod| {
+        PodRow::new(pod)
+    })
+}
+
+/// Follows the pods that another resource is about.
+pub(crate) fn pods_of(
+    runtime: &Runtime,
+    client: Client,
+    filter: &PodFilter,
+    limit: Duration,
+) -> PodWatch {
+    let mut config = watcher::Config::default();
+    if let Some(labels) = &filter.labels {
+        config = config.labels(labels);
+    }
+    if let Some(node) = &filter.node {
+        config = config.fields(&format!("spec.nodeName={node}"));
+    }
+    let (api, action) = match &filter.namespace {
+        Some(name) => (
+            Api::namespaced(client, name),
+            format!("see the pods in namespace {name}"),
+        ),
+        None => (
+            Api::all(client),
+            "see the pods in all namespaces".to_owned(),
+        ),
+    };
+    start(runtime, api, action, config, limit, |pod: &Pod| {
         PodRow::new(pod)
     })
 }
@@ -190,8 +220,8 @@ pub(crate) fn pod(
 ) -> Watch<PodDetails> {
     let api = Api::namespaced(client, namespace);
     let action = format!("see the pods in namespace {namespace}");
-    let selector = Some(format!("metadata.name={name}"));
-    start(runtime, api, action, selector, limit, |pod: &Pod| {
+    let config = watcher::Config::default().fields(&format!("metadata.name={name}"));
+    start(runtime, api, action, config, limit, |pod: &Pod| {
         PodDetails::new(pod)
     })
 }
@@ -231,12 +261,12 @@ pub(crate) fn manifest(
         Some(namespace) => Api::namespaced_with(client, namespace, &kind),
         None => Api::all_with(client, &kind),
     };
-    let selector = Some(about.selector());
+    let config = watcher::Config::default().fields(&about.selector());
     start(
         runtime,
         api,
         about.action(),
-        selector,
+        config,
         limit,
         move |object: &DynamicObject| Manifest::new(object, &kind),
     )
@@ -267,7 +297,7 @@ pub(crate) fn events(
         runtime,
         api,
         action,
-        Some(selector),
+        watcher::Config::default().fields(&selector),
         limit,
         |event: &api::Event| PodEvent::new(event),
     )
@@ -279,7 +309,7 @@ pub(crate) fn namespaces(runtime: &Runtime, client: Client, limit: Duration) -> 
         runtime,
         Api::all(client),
         action,
-        None,
+        watcher::Config::default(),
         limit,
         |namespace: &Namespace| namespace.name_any(),
     )
@@ -320,13 +350,13 @@ fn table_key(row: &TableRow) -> (String, String) {
     (of("namespace"), of("name"))
 }
 
-/// `selector` limits the list to resources with a certain value in a field.
+/// `config` can limit the list to resources with a certain label or field.
 /// `convert` picks what the UI needs. The rest of each resource is dropped.
 fn start<K, T>(
     runtime: &Runtime,
     api: Api<K>,
     action: String,
-    selector: Option<String>,
+    config: watcher::Config,
     limit: Duration,
     convert: impl Fn(&K) -> T + Send + 'static,
 ) -> Watch<T>
@@ -339,8 +369,7 @@ where
         action,
         limit,
         move || {
-            let mut config = watcher::Config::default().timeout(WATCH_SECONDS);
-            config.field_selector.clone_from(&selector);
+            let config = config.clone().timeout(WATCH_SECONDS);
             watcher(api.clone(), config).map_err(Error::from).boxed()
         },
         |item: &K| (item.namespace().unwrap_or_default(), item.name_any()),
