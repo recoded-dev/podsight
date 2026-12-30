@@ -2,6 +2,7 @@
 
 mod about;
 mod amount;
+mod appearance;
 mod cluster_picker;
 mod cluster_view;
 mod container_view;
@@ -33,6 +34,11 @@ mod workspaces;
 mod yaml_view;
 
 pub use log::log_filter;
-pub use menu::init;
 pub use preferences::{load_settings, settings_file};
 pub use workspaces::Workspaces;
+
+/// Call this once, after `gpui_kit::init`.
+pub fn init(cx: &mut gpui_kit::App) {
+    appearance::init(cx);
+    menu::init(cx);
+}
