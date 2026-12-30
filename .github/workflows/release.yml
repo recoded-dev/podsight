@@ -1,9 +1,11 @@
 name: Release
 
-# Push a tag such as v0.1.0 to build binaries into a draft release.
+# Push a tag such as v0.1.0 to build packages into a draft release. Started by
+# hand, it only builds the packages, to try them out.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -11,42 +13,51 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, name: linux-x86_64, bin: podsight, type: tar.gz }
-          - { os: macos-latest, name: macos-arm64, bin: podsight, type: dmg }
-          - { os: windows-latest, name: windows-x86_64, bin: podsight.exe, type: tar.gz }
+          - { os: ubuntu-24.04, name: linux-x86_64 }
+          - { os: macos-latest, name: macos-arm64 }
+          - { os: windows-latest, name: windows-x86_64 }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-      - name: Check that the tag matches Cargo.toml
+      - name: Find out the version
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "podsight") | .version' | tr -d '\r')
-          test "v$version" = "$GITHUB_REF_NAME"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Check that the tag matches Cargo.toml
+        if: github.ref_type == 'tag'
+        run: test "v$VERSION" = "$GITHUB_REF_NAME"
       - if: runner.os == 'Linux'
         run: script/install-linux-deps.sh
+      - name: Build Microsoft's C library in
+        # Not every Windows has it.
+        if: runner.os == 'Windows'
+        run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
       - run: rustup toolchain install
       - run: cargo build --release --locked -p podsight
-      - name: Package the macOS app
+      - name: Package for macOS
         if: runner.os == 'macOS'
-        run: |
-          script/package-mac.sh target/release/podsight
-          mv target/package/podsight-macos-arm64.dmg .
-      - name: Package
-        if: runner.os != 'macOS'
-        run: |
-          mkdir dist
-          cp "target/release/${{ matrix.bin }}" LICENSE README.md dist/
-          tar -czf "podsight-${{ matrix.name }}.tar.gz" -C dist .
+        run: script/package-mac.sh target/release/podsight
+      - name: Package for Linux
+        if: runner.os == 'Linux'
+        run: script/package-linux.sh target/release/podsight
+      - name: Package for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$env:VERSION" script\package-windows.iss'
       - uses: actions/upload-artifact@v7
         with:
           name: podsight-${{ matrix.name }}
-          path: podsight-${{ matrix.name }}.${{ matrix.type }}
+          path: target/package/podsight-*
+          if-no-files-found: error
 
   release:
+    if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-24.04
     permissions:

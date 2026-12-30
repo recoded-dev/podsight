@@ -41,6 +41,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com) and [Semanti
 - When the connection is lost, the last known pods stay visible and are marked as possibly out of date. PodSight reconnects by itself.
 - Cancel a connection attempt. PodSight also gives up by itself, and says why, when a cluster doesn't answer within 15 seconds or signing in takes longer than 2 minutes.
 - On Macs with an Apple chip, PodSight can be packaged as an app in a disk image. It is not signed or notarized yet, so macOS asks for confirmation the first time.
+- On Linux, PodSight can be packaged for Debian and Ubuntu, and as an archive for other systems. On Windows, it can be packaged as an installer that doesn't need an administrator. That one is not signed, so Windows shows a warning first.
 - On macOS, login commands such as `aws` are found when PodSight is opened from Finder. If one is missing, PodSight names it.
 
 ### Fixed
