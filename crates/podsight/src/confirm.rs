@@ -34,30 +34,6 @@ use crate::{
 /// Kubernetes has no larger numbers for this.
 const MOST_REPLICAS: u32 = i32::MAX.unsigned_abs();
 
-/// Asks whether PodSight may change anything in a cluster. `then` happens if it
-/// may.
-pub fn allow_changes(
-    cluster: &Cluster,
-    then: impl Fn(&mut Window, &mut App) + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let title = format!("Allow changes to {}?", cluster.context());
-    let explanation = "It is read-only now, so that nothing changes by accident. This allows \
-         changes in this workspace, until you switch to another cluster or quit PodSight. It \
-         still asks before each change. The lock below the name of the cluster turns this on \
-         and off.";
-    let buttons = DialogButtonProps::default().ok_text("Allow changes");
-    let cluster = cluster.clone();
-    let then = move |window: &mut Window, cx: &mut App| {
-        cluster.set_read_only(false);
-        // The lock, and everything that was locked.
-        window.refresh();
-        then(window, cx);
-    };
-    ask(title, explanation, buttons, then, window, cx);
-}
-
 /// Asks whether edits can go. `then` happens if they can.
 pub fn discard_edits(
     names: &[String],
@@ -66,23 +42,6 @@ pub fn discard_edits(
     cx: &mut App,
 ) {
     let title = format!("Discard your changes to {}?", names.join(" and "));
-    let explanation = "They are only in PodSight. The cluster doesn't have them yet.";
-    let buttons = DialogButtonProps::default()
-        .ok_text("Discard")
-        .ok_variant(ButtonVariant::Danger)
-        .cancel_text("Keep editing");
-    ask(title, explanation, buttons, then, window, cx);
-}
-
-/// A question that changes nothing in a cluster. `then` happens after a yes.
-fn ask(
-    title: String,
-    explanation: &'static str,
-    buttons: DialogButtonProps,
-    then: impl Fn(&mut Window, &mut App) + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) {
     let then = Rc::new(then);
     let shown = Rc::new(Cell::new(None));
     let this = shown.clone();
@@ -91,13 +50,18 @@ fn ask(
         dialog
             .width(px(460.))
             .title(title.clone())
-            .description(explanation)
+            .description("They are only in PodSight. The cluster doesn't have them yet.")
             .confirm()
-            .button_props(buttons.clone())
+            .button_props(
+                DialogButtonProps::default()
+                    .ok_text("Discard")
+                    .ok_variant(ButtonVariant::Danger)
+                    .cancel_text("Keep editing"),
+            )
             .on_ok(move |_, window, cx| {
                 let (this, then) = (this.get(), then.clone());
-                // What had the focus can be about to go, or something else gets
-                // it, so the dialog has to give it back first.
+                // What had the focus is about to go, so the dialog has to give
+                // it back first.
                 window.defer(cx, move |window, cx| {
                     if let Some(this) = this {
                         window.close_dialog_by_id(this, cx);

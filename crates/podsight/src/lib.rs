@@ -28,6 +28,7 @@ mod overview;
 mod palette;
 mod pod_overview;
 mod preferences;
+mod read_only;
 mod resource_overview;
 mod resource_table;
 mod status;

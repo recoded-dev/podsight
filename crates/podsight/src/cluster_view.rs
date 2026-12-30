@@ -1,13 +1,14 @@
 use std::{collections::BTreeMap, rc::Rc};
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeyBinding, ParentElement, Render, Role, SharedString, StyleRefinement, Styled, Subscription,
-    Window, actions, assets,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    IntoElement, KeyBinding, ParentElement, Render, Role, SharedString, StyleRefinement, Styled,
+    Subscription, Window, actions, assets,
     base::TestSupportExt,
     component::{
         ActiveTheme, Icon, IconName, Sizable, StyledExt,
         button::{Button, ButtonVariants},
+        popover::Popover,
         sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem},
         status_bar::StatusBar,
         tab::{Tab, TabBar},
@@ -21,7 +22,7 @@ use podsight_core::{Backend, Cluster, ResourceKind, WatchState};
 
 use crate::{
     about::About,
-    confirm::{allow_changes, discard_edits},
+    confirm::discard_edits,
     details_pane::{DetailsPane, PaneEvent},
     details_view::DetailsView,
     kind_groups::{KindGroup, group_kinds},
@@ -31,6 +32,7 @@ use crate::{
     namespace_list::Namespaces,
     namespace_picker::{NamespacePicker, Picked},
     palette::{Choice, Place},
+    read_only::explanation,
     yaml_view::ReviewChanges,
 };
 
@@ -635,32 +637,38 @@ impl ClusterView {
                     .v_flex()
                     .w_full()
                     .items_start()
-                    .gap_1()
                     .child(
-                        // Names can be long, and two clusters may
-                        // only differ at the end. So show all of it.
                         div()
-                            .id("cluster")
-                            .test_support()
-                            .aria_label(context.clone())
+                            .h_flex()
                             .w_full()
-                            .font_semibold()
-                            .child(context),
+                            .items_start()
+                            .gap_1()
+                            .child(
+                                // Names can be long, and two clusters may
+                                // only differ at the end. So show all of it.
+                                div()
+                                    .id("cluster")
+                                    .test_support()
+                                    .aria_label(context.clone())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_lg()
+                                    .font_semibold()
+                                    .child(context),
+                            )
+                            .child(
+                                Button::new("switch-cluster")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::ChevronsUpDown)
+                                    .accessibility_label("Switch cluster")
+                                    .tooltip("Switch cluster")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.leave(ClusterEvent::Switch, window, cx);
+                                    })),
+                            ),
                     )
-                    .child(self.lock(cx))
-                    .child(
-                        Button::new("switch-cluster")
-                            .ghost()
-                            .small()
-                            .compact()
-                            // Lines the icon up with the name.
-                            .ml(rems(-0.5))
-                            .icon(IconName::ArrowLeft)
-                            .label("Switch cluster")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.leave(ClusterEvent::Switch, window, cx);
-                            })),
-                    ),
+                    .child(self.lock(cx)),
             )
             .child(
                 SidebarMenu::new().children(
@@ -697,32 +705,39 @@ impl ClusterView {
     }
 
     /// Says whether anything can be changed here, on every page.
-    fn lock(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let is_read_only = self.cluster.is_read_only();
-        let (icon, label, tooltip) = if is_read_only {
-            let tooltip = "PodSight changes nothing in this cluster. Click to allow it.";
-            (assets::IconName::Lock, "Read-only", tooltip)
-        } else {
-            let tooltip = "PodSight asks before each change. Click to make this read-only.";
-            (assets::IconName::LockOpen, "Changes allowed", tooltip)
-        };
-        Button::new("lock")
+    fn lock(&self, cx: &Context<Self>) -> AnyElement {
+        let button = Button::new("lock")
             .ghost()
-            .small()
+            .xsmall()
             .compact()
             // Lines the icon up with the name.
-            .ml(rems(-0.5))
-            .icon(icon)
-            .label(label)
-            .tooltip(tooltip)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if is_read_only {
-                    allow_changes(&this.cluster, |_, _| {}, window, cx);
-                } else {
-                    this.cluster.set_read_only(true);
-                    cx.notify();
-                }
+            .ml(rems(-0.25))
+            .text_color(cx.theme().muted_foreground);
+        if self.cluster.is_read_only() {
+            let cluster = self.cluster.clone();
+            let button = button.icon(assets::IconName::Lock).label("Read-only");
+            return Popover::new("lock-explanation")
+                .trigger(button)
+                .content(move |_, _, cx| {
+                    let popover = cx.weak_entity();
+                    let close = move |window: &mut Window, cx: &mut App| {
+                        popover
+                            .update(cx, |popover, cx| popover.dismiss(window, cx))
+                            .ok();
+                    };
+                    explanation(&cluster, close, cx)
+                })
+                .into_any_element();
+        }
+        button
+            .icon(assets::IconName::LockOpen)
+            .label("Changes allowed")
+            .tooltip("PodSight asks before each change. Click to make this read-only.")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.cluster.set_read_only(true);
+                cx.notify();
             }))
+            .into_any_element()
     }
 
     fn sidebar_group(

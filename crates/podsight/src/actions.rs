@@ -9,11 +9,7 @@ use gpui_kit::{
 };
 use podsight_core::{Action, Backend, Cluster, ResourceRef};
 
-use crate::{
-    confirm::{Confirmation, allow_changes},
-    kinds::Kinds,
-    text::upper,
-};
+use crate::{confirm::Confirmation, kinds::Kinds, read_only::allow_changes, text::upper};
 
 /// Everything it takes to change something in a cluster.
 #[derive(Clone)]
@@ -53,14 +49,9 @@ impl Actions {
         let is_read_only = self.cluster.is_read_only();
         if is_read_only && !actions.is_empty() {
             let cluster = self.cluster.clone();
-            let allow = PopupMenuItem::new("Allow changes…")
-                .icon(assets::IconName::Lock)
-                .on_click(move |_, window, cx| {
-                    let cluster = cluster.clone();
-                    after_menu(window, cx, move |window, cx| {
-                        allow_changes(&cluster, |_, _| {}, window, cx);
-                    });
-                });
+            let allow = PopupMenuItem::new("Allow changes")
+                .icon(assets::IconName::LockOpen)
+                .on_click(move |_, window, _| allow_changes(&cluster, window));
             menu = menu
                 .label("This cluster is read-only")
                 .item(allow)

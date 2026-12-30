@@ -115,6 +115,14 @@ fn has_dialog(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
     with_window(cx, window, |window, _| window.try_find("ok").is_some())
 }
 
+/// Whether the explanation is on screen.
+fn can_allow(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
+    cx.run_until_parked();
+    with_window(cx, window, |window, _| {
+        window.try_find("allow-changes").is_some()
+    })
+}
+
 #[gpui_kit::test]
 async fn a_cluster_is_read_only_until_the_user_allows_changes(cx: &mut TestAppContext) {
     let server = FakeCluster::start();
@@ -123,17 +131,16 @@ async fn a_cluster_is_read_only_until_the_user_allows_changes(cx: &mut TestAppCo
     assert_eq!(label(cx, window, "lock"), "Read-only");
 
     click(cx, window, "lock");
-    assert!(has_dialog(cx, window));
-    // Another cluster can't come to the front behind the question.
-    press(cx, window, &["secondary-t"]);
-    assert_eq!(label(cx, window, "cluster"), "shop-production");
-    close_with(cx, window, "cancel");
+    assert!(can_allow(cx, window));
+    press(cx, window, &["escape"]);
+    assert!(!can_allow(cx, window));
     assert_eq!(label(cx, window, "lock"), "Read-only");
 
     click(cx, window, "lock");
-    close_with(cx, window, "ok");
+    click(cx, window, "allow-changes");
     assert_eq!(label(cx, window, "lock"), "Changes allowed");
-    // Going back needs no question.
+    assert!(!can_allow(cx, window));
+    // Going back needs no explanation.
     click(cx, window, "lock");
     assert_eq!(label(cx, window, "lock"), "Read-only");
 }
@@ -143,7 +150,7 @@ async fn allowing_changes_is_only_for_this_connection(cx: &mut TestAppContext) {
     let server = FakeCluster::start();
     let window = open_cluster(cx, &server, "shop-production").await;
     click(cx, window, "lock");
-    close_with(cx, window, "ok");
+    click(cx, window, "allow-changes");
     assert_eq!(label(cx, window, "lock"), "Changes allowed");
 
     // The same cluster in another workspace has a lock of its own.
@@ -253,16 +260,7 @@ async fn a_read_only_cluster_shows_what_would_be_possible(cx: &mut TestAppContex
     click_item(cx, window, "Restart…");
     assert!(!has_dialog(cx, window));
     // The way out is in the same menu.
-    click_item(cx, window, "Allow changes…");
-    assert!(has_dialog(cx, window));
-    close_with(cx, window, "cancel");
-    assert_eq!(label(cx, window, "lock"), "Read-only");
-
-    with_window(cx, window, |window, cx| {
-        window.right_click(("row", 1_usize), cx);
-    });
-    click_item(cx, window, "Allow changes…");
-    close_with(cx, window, "ok");
+    click_item(cx, window, "Allow changes");
     assert_eq!(label(cx, window, "lock"), "Changes allowed");
     with_window(cx, window, |window, cx| {
         window.right_click(("row", 1_usize), cx);
@@ -445,23 +443,26 @@ fn review(cx: &mut TestAppContext, window: AnyWindowHandle) {
 }
 
 #[gpui_kit::test]
-async fn editing_in_a_read_only_cluster_first_asks_to_allow_it(cx: &mut TestAppContext) {
+async fn a_disabled_edit_button_says_how_to_allow_it(cx: &mut TestAppContext) {
     let server = start();
     let window = open_cluster(cx, &server, "shop-production").await;
     click_label(cx, window, "Deployments");
     wait_for_label(cx, window, "count", "1");
     click(cx, window, ("row", 1_usize));
     click(cx, window, "YAML");
-    wait_for_label(cx, window, "yaml-edit", "Edit…");
+    wait_for_label(cx, window, "yaml-edit", "Edit");
     click(cx, window, "yaml-edit");
-    close_with(cx, window, "cancel");
-    assert_eq!(label(cx, window, "lock"), "Read-only");
-    assert_eq!(label(cx, window, "yaml-edit"), "Edit…");
+    assert_eq!(label(cx, window, "yaml-edit"), "Edit");
+    assert!(!can_allow(cx, window));
 
-    // After a yes, it goes on with what the user wanted, and typing works.
-    click(cx, window, "yaml-edit");
-    close_with(cx, window, "ok");
+    with_window(cx, window, |window, cx| window.hover("yaml-edit", cx));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    assert!(can_allow(cx, window));
+    click(cx, window, "allow-changes");
+    assert!(!can_allow(cx, window));
     assert_eq!(label(cx, window, "lock"), "Changes allowed");
+
+    click(cx, window, "yaml-edit");
     wait_for_label(cx, window, "yaml-review", "Review changes");
     replace(cx, window, "replicas: 3", "replicas: 4");
     review(cx, window);

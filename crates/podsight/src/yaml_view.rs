@@ -17,7 +17,8 @@ use podsight_core::{Action, Edit, Manifest, ResourceRef, Subject, WatchState};
 
 use crate::{
     actions::Actions,
-    confirm::{Confirmation, allow_changes, discard_edits, sentence, what},
+    confirm::{Confirmation, discard_edits, sentence, what},
+    read_only::explained,
     text::{edit_text, read_only_editor},
 };
 
@@ -151,20 +152,6 @@ impl YamlView {
     /// Whether something gets lost when this view goes away.
     pub fn has_changes(&self) -> bool {
         self.editing.as_ref().is_some_and(|it| it.has_changes)
-    }
-
-    /// In a read-only cluster, the user has to allow changes first.
-    fn ask_to_edit(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let cluster = &self.actions.cluster;
-        if !cluster.is_read_only() {
-            cx.emit(WantsEdit);
-            return;
-        }
-        let this = cx.weak_entity();
-        let edit = move |_: &mut Window, cx: &mut gpui_kit::App| {
-            this.update(cx, |_, cx| cx.emit(WantsEdit)).ok();
-        };
-        allow_changes(cluster, edit, window, cx);
     }
 
     /// Starts from what the cluster has right now.
@@ -352,25 +339,18 @@ impl YamlView {
         let is_read_only = self.actions.cluster.is_read_only();
         bar()
             .when(can_edit, |toolbar| {
-                toolbar.child(
-                    Button::new("yaml-edit")
-                        .outline()
-                        .small()
-                        // A button that does nothing wouldn't say why.
-                        .map(|button| {
-                            if is_read_only {
-                                let tooltip = "This cluster is read-only. Click to allow changes.";
-                                button
-                                    .icon(assets::IconName::Lock)
-                                    .label("Edit…")
-                                    .tooltip(tooltip)
-                            } else {
-                                button.label("Edit")
-                            }
-                        })
-                        .loading(self.starting.is_some())
-                        .on_click(cx.listener(|this, _, window, cx| this.ask_to_edit(window, cx))),
-                )
+                let edit = Button::new("yaml-edit")
+                    .outline()
+                    .small()
+                    .label("Edit")
+                    .loading(self.starting.is_some())
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(WantsEdit)));
+                if is_read_only {
+                    let edit = edit.icon(assets::IconName::Lock).disabled(true);
+                    toolbar.child(explained(&self.actions.cluster, edit))
+                } else {
+                    toolbar.child(edit)
+                }
             })
             .when(manifest.has_hidden_values(), |toolbar| {
                 let button = self.values_button(self.shows_values);
