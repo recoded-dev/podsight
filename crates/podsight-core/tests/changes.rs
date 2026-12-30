@@ -146,6 +146,12 @@ fn says_why_it_failed_and_never_tries_again() {
             "Precondition failed: UID in precondition: a, UID in object meta: b",
             "it was deleted, and another one",
         ),
+        // The same, for a patch.
+        (
+            "422 Unprocessable Entity",
+            r#"Deployment.apps "web" is invalid: metadata.uid: Invalid value: "a": field is immutable"#,
+            "it was deleted, and another one",
+        ),
         // kube-rs would repeat these if we let it.
         (
             "429 Too Many Requests",

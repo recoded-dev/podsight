@@ -208,6 +208,8 @@ impl Error {
             Self::Kube(kube::Error::Api(status)) => match status.code {
                 404 => Self::Gone,
                 409 if status.message.contains("UID") => Self::Replaced,
+                // This is how it refuses a patch for another one.
+                422 if status.message.contains("metadata.uid") => Self::Replaced,
                 // Others refuse things with this code too, for their own reasons.
                 403 if status.message.contains(" cannot ") => Self::Forbidden(to_do()),
                 // Something between us and Kubernetes gave up waiting.
