@@ -55,6 +55,7 @@ pub struct Subject {
     /// Another resource can get the same name later, but never this.
     uid: String,
     created: Option<SystemTime>,
+    owner: Option<String>,
     replicas: Option<u32>,
 }
 
@@ -69,6 +70,11 @@ impl Subject {
 
     pub fn age(&self, now: SystemTime) -> Option<String> {
         Some(age(self.created?, now))
+    }
+
+    /// What made it and looks after it, such as `ReplicaSet web-5d9c`.
+    pub fn owner(&self) -> Option<&str> {
+        self.owner.as_deref()
     }
 
     /// How many pods it should have. Only known when asked with
@@ -234,8 +240,16 @@ pub(crate) async fn look_up(
         about: about.clone(),
         uid: metadata("uid").ok_or(Error::UnknownAnswer)?.to_owned(),
         created: metadata("creationTimestamp").and_then(time),
+        owner: owner(&object),
         replicas,
     })
+}
+
+fn owner(object: &Value) -> Option<String> {
+    let owners = object.pointer("/metadata/ownerReferences")?.as_array()?;
+    let owner = owners.iter().find(|it| it["controller"] == true)?;
+    let (kind, name) = (owner["kind"].as_str()?, owner["name"].as_str()?);
+    Some(format!("{kind} {name}"))
 }
 
 fn resources(about: &ResourceRef) -> Request {

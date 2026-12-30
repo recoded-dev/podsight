@@ -8,18 +8,20 @@ use gpui_kit::{
     Subscription, Task, Window,
     base::TestSupportExt,
     component::{
-        Disableable, StyledExt, WindowExt,
+        ActiveTheme, Disableable, StyledExt, WindowExt,
         alert::Alert,
         button::{Button, ButtonVariants},
         dialog::DialogId,
-        input::{InputEvent, InputState, NumberInput},
+        input::{Input, InputEvent, InputState, NumberInput},
         notification::Notification,
     },
     div,
     prelude::*,
     px, rems,
 };
-use podsight_core::{Action, Backend, Change, Cluster, Error, ResourceRef, Result, Subject};
+use podsight_core::{
+    Action, Backend, Change, Cluster, Error, ResourceKind, ResourceRef, Result, Subject,
+};
 
 use crate::{
     overview::fact,
@@ -65,8 +67,8 @@ pub struct Confirmation {
     action: Action,
     /// What the cluster has right now. Missing while it is asked.
     subject: Option<Subject>,
-    /// How many replicas there should be, if that is the question.
-    replicas: Option<Entity<InputState>>,
+    /// What the user has to type first.
+    field: Option<Entity<InputState>>,
     _typing: Option<Subscription>,
     problem: Option<SharedString>,
     is_sending: bool,
@@ -85,12 +87,16 @@ impl Confirmation {
     ) {
         let title = format!("{} {}?", upper(action.verb()), what(&about));
         let this = cx.new(|cx| {
-            let replicas = (action == Action::Scale).then(|| {
+            let field = Field::of(action, &about).map(|field| {
                 cx.new(|cx| {
-                    let state = InputState::new(window, cx)
-                        .min(0.)
-                        .max(MOST_REPLICAS.into());
-                    state.validate(|text, _| text.chars().all(|it| it.is_ascii_digit()))
+                    let state = InputState::new(window, cx);
+                    match field {
+                        Field::Replicas => state
+                            .min(0.)
+                            .max(MOST_REPLICAS.into())
+                            .validate(|text, _| text.chars().all(|it| it.is_ascii_digit())),
+                        Field::Name => state,
+                    }
                 })
             });
             let mut this = Self {
@@ -99,14 +105,14 @@ impl Confirmation {
                 about,
                 action,
                 subject: None,
-                _typing: replicas.as_ref().map(|replicas| {
-                    cx.subscribe(replicas, |_, _, event, cx| {
+                _typing: field.as_ref().map(|field| {
+                    cx.subscribe(field, |_, _, event, cx| {
                         if let InputEvent::Change = event {
                             cx.notify();
                         }
                     })
                 }),
-                replicas,
+                field,
                 problem: None,
                 is_sending: false,
                 dialog: None,
@@ -164,7 +170,7 @@ impl Confirmation {
 
     /// Starts with the number that there is now.
     fn offer(&self, subject: &Subject, window: &mut Window, cx: &mut Context<Self>) {
-        if let (Some(field), Some(now)) = (&self.replicas, subject.replicas()) {
+        if let (Some(field), Some(now)) = (&self.field, subject.replicas()) {
             field.update(cx, |field, cx| {
                 // Not when the user tries again.
                 if field.value().is_empty() {
@@ -179,7 +185,7 @@ impl Confirmation {
     /// How many replicas there are, and how many the user wants.
     fn numbers(&self, cx: &App) -> Option<(u32, u32)> {
         let now = self.subject.as_ref()?.replicas()?;
-        let wanted = self.replicas.as_ref()?.read(cx).value().parse().ok()?;
+        let wanted = self.field.as_ref()?.read(cx).value().parse().ok()?;
         (wanted <= MOST_REPLICAS).then_some((now, wanted))
     }
 
@@ -192,7 +198,11 @@ impl Confirmation {
                 let (now, wanted) = self.numbers(cx)?;
                 (now != wanted).then(|| subject.scale(wanted))
             }
-            Action::Delete => None,
+            Action::Delete => {
+                let typed = self.field.as_ref().map(|field| field.read(cx).value());
+                let is_sure = typed.is_none_or(|typed| typed == self.about.name.as_str());
+                is_sure.then(|| subject.delete())
+            }
         }
     }
 
@@ -246,7 +256,10 @@ impl Confirmation {
                     .to_owned()
             }
             Action::Scale => scale_explanation(self.numbers(cx), &self.about),
-            Action::Delete => String::new(),
+            Action::Delete => {
+                let owner = self.subject.as_ref().and_then(Subject::owner);
+                delete_explanation(&self.about, owner)
+            }
         }
     }
 
@@ -258,8 +271,28 @@ impl Confirmation {
                 let (_, wanted) = self.numbers(cx).unwrap_or_default();
                 format!("{what} is scaling to {}.", count(wanted, &self.about))
             }
-            Action::Delete => what,
+            Action::Delete => format!("{what} is being deleted."),
         }
+    }
+
+    fn replicas_field(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let title = upper(count(2, &self.about).trim_start_matches("2 "));
+        let field = NumberInput::new(self.field.as_ref()?)
+            .accessibility_label(title.clone())
+            .disabled(self.subject.is_none() || self.is_sending);
+        let field = div().w(rems(9.)).child(field);
+        Some(fact(title, field, cx).items_center())
+    }
+
+    /// Typing a name takes a moment to think, for what can't be made again.
+    fn name_field(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let title = format!("Type {} to delete it:", self.about.name);
+        let field = Input::new(self.field.as_ref()?)
+            .aria_label(title.clone())
+            .disabled(self.is_sending);
+        let title = div().text_color(cx.theme().muted_foreground).child(title);
+        let field = div().id("change-name").test_support().child(field);
+        Some(div().v_flex().gap_2().child(title).child(field))
     }
 
     fn facts(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -292,6 +325,77 @@ impl Confirmation {
             )
             .child(row("change-resource", "Resource", resource))
     }
+}
+
+/// What a dialog asks for.
+enum Field {
+    Replicas,
+    Name,
+}
+
+impl Field {
+    fn of(action: Action, about: &ResourceRef) -> Option<Self> {
+        match action {
+            Action::Restart => None,
+            Action::Scale => Some(Self::Replicas),
+            Action::Delete => takes_much_along(&about.kind).then_some(Self::Name),
+        }
+    }
+}
+
+/// Deleting one of these can take data or a large part of the cluster with it.
+fn takes_much_along(kind: &ResourceKind) -> bool {
+    [
+        "namespaces",
+        "nodes",
+        "persistentvolumes",
+        "persistentvolumeclaims",
+        "customresourcedefinitions.apiextensions.k8s.io",
+    ]
+    .contains(&&*kind.key())
+}
+
+/// What else is gone, or comes back.
+fn delete_explanation(about: &ResourceRef, owner: Option<&str>) -> String {
+    let effect = match (&*about.kind.key(), owner) {
+        ("pods", Some(owner)) => {
+            return format!(
+                "Kubernetes stops it. {owner} usually starts a new one in its place, so \
+                 this is also how to restart a single pod."
+            );
+        }
+        (_, Some(owner)) => {
+            return format!("{owner} made it, and may make it again.");
+        }
+        ("pods", None) => "Kubernetes stops it, and nothing starts it again.",
+        (
+            "deployments.apps" | "statefulsets.apps" | "daemonsets.apps" | "replicasets.apps"
+            | "jobs.batch",
+            None,
+        ) => "Its pods stop and are deleted too.",
+        ("cronjobs.batch", None) => "The Jobs that it made are deleted too.",
+        ("namespaces", None) => {
+            "Everything in it is deleted too: its pods, Services, Secrets and volume claims."
+        }
+        ("nodes", None) => {
+            "Kubernetes forgets this node and deletes the pods on it. The machine itself \
+             keeps running."
+        }
+        ("persistentvolumes" | "persistentvolumeclaims", None) => {
+            "The data that is stored on it can be lost."
+        }
+        ("customresourcedefinitions.apiextensions.k8s.io", None) => {
+            "Everything of this kind is deleted too, in the whole cluster."
+        }
+        ("services" | "ingresses.networking.k8s.io", None) => {
+            "Whatever is behind it can't be reached through it anymore."
+        }
+        ("configmaps" | "secrets", None) => "Pods that need it can't start without it.",
+        _ => "",
+    };
+    format!("{effect} This can't be undone.")
+        .trim_start()
+        .to_owned()
 }
 
 /// `3 pods`. Kinds that someone added can have replicas of anything.
@@ -367,7 +471,10 @@ impl Render for Confirmation {
             )
             .child(
                 Button::new("ok")
-                    .primary()
+                    .map(|button| match self.action {
+                        Action::Delete => button.danger(),
+                        _ => button.primary(),
+                    })
                     .label(upper(self.action.verb()))
                     .loading(self.is_sending || is_waiting)
                     .disabled(self.change(cx).is_none())
@@ -377,14 +484,9 @@ impl Render for Confirmation {
             .v_flex()
             .gap_4()
             .child(self.facts(cx))
-            .children(self.replicas.as_ref().map(|replicas| {
-                let title = upper(count(2, &self.about).trim_start_matches("2 "));
-                let field = NumberInput::new(replicas)
-                    .accessibility_label(title.clone())
-                    .disabled(self.subject.is_none() || self.is_sending);
-                let field = div().id("replicas").w(rems(9.)).child(field);
-                fact(title, field, cx).items_center()
-            }))
+            .when(self.action == Action::Scale, |dialog| {
+                dialog.children(self.replicas_field(cx))
+            })
             .child(
                 div()
                     .id("change-explanation")
@@ -392,6 +494,9 @@ impl Render for Confirmation {
                     .aria_label(explanation.clone())
                     .child(explanation),
             )
+            .when(self.action == Action::Delete, |dialog| {
+                dialog.children(self.name_field(cx))
+            })
             .children(self.problem.clone().map(|problem| {
                 div()
                     .id("change-problem")
@@ -405,8 +510,6 @@ impl Render for Confirmation {
 
 #[cfg(test)]
 mod tests {
-    use podsight_core::ResourceKind;
-
     use super::*;
 
     #[test]
@@ -439,5 +542,22 @@ mod tests {
             explain(&machines, 2, 1),
             "Kubernetes stops 1 of 2 replicas."
         );
+    }
+
+    #[test]
+    fn says_what_is_gone_after_deleting() {
+        let explain = |kind: ResourceKind, owner| {
+            delete_explanation(&ResourceRef::new(kind, "shop", "web"), owner)
+        };
+        let pod = explain(ResourceKind::pod(), Some("ReplicaSet web-7d"));
+        assert!(pod.contains("ReplicaSet web-7d usually starts a new one"));
+        assert!(!pod.contains("undone"), "{pod}");
+        let pod = explain(ResourceKind::pod(), None);
+        assert_eq!(
+            pod,
+            "Kubernetes stops it, and nothing starts it again. This can't be undone."
+        );
+        let other = ResourceKind::new("example.com", "v1", "machines", "Machine", true);
+        assert_eq!(explain(other, None), "This can't be undone.");
     }
 }

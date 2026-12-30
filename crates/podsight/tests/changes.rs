@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::{AnyWindowHandle, TestAppContext, test::TestWindowExt};
 use support::{
     click, click_label,
-    fake_cluster::{FakeCluster, RUNNING},
+    fake_cluster::{APP, FakeCluster, RUNNING},
     label, named_contexts, open, press, wait_for_label, with_window,
 };
 
@@ -43,7 +43,10 @@ fn start() -> FakeCluster {
     server.add_kind("apps/v1", "deployments", "Deployment", true, &columns);
     let spec = r#""spec":{"replicas":3}"#;
     server.put_object("deployments", "shop", "web", r#""web""#, "", spec);
-    server.put_pod("shop", "web-1", RUNNING);
+    let owner = r#""ownerReferences":[{"apiVersion":"apps/v1","kind":"ReplicaSet","name":"web-7d","uid":"1","controller":true}],"#;
+    server.put_pod_with_metadata("shop", "web-1", owner, APP, RUNNING);
+    server.add_kind("v1", "namespaces", "Namespace", false, &columns);
+    server.put("namespaces", "", "shop", r#""shop""#);
     server
 }
 
@@ -82,7 +85,12 @@ fn choose(cx: &mut TestAppContext, window: AnyWindowHandle, item: &str) {
 
 /// Only what the cluster itself said has an age.
 fn wait_until_ready(cx: &mut TestAppContext, window: AnyWindowHandle) {
-    wait_for_label(cx, window, "change-resource", "Deployment web, created ");
+    let start = Instant::now();
+    while !label(cx, window, "change-resource").contains(", created ") {
+        assert!(start.elapsed() < Duration::from_secs(20), "it isn't ready");
+        std::thread::sleep(Duration::from_millis(5));
+        cx.run_until_parked();
+    }
 }
 
 /// After a yes, the dialog stays until the cluster answers.
@@ -289,4 +297,82 @@ async fn scaling_asks_for_another_number(cx: &mut TestAppContext) {
         "/apis/apps/v1/namespaces/shop/deployments/web/scale"
     );
     assert!(written[1].body.contains(r#""spec":{"replicas":5}"#));
+}
+
+#[gpui_kit::test]
+async fn a_pod_is_only_deleted_after_a_yes(cx: &mut TestAppContext) {
+    let server = start();
+    let window = open_cluster(cx, &server, "kind-dev").await;
+    wait_for_label(cx, window, "count", "1");
+    for button in ["cancel", "ok"] {
+        with_window(cx, window, |window, cx| {
+            window.right_click(("row", 1_usize), cx);
+        });
+        cx.run_until_parked();
+        choose(cx, window, "Delete…");
+        assert_eq!(label(cx, window, "change-namespace"), "shop");
+        let explanation = label(cx, window, "change-explanation");
+        assert!(
+            explanation.contains("ReplicaSet web-7d usually starts a new one"),
+            "{explanation}"
+        );
+        // Cancel has the focus.
+        press(cx, window, &["enter"]);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert!(!has_dialog(cx, window));
+        assert!(server.written().is_empty());
+
+        with_window(cx, window, |window, cx| {
+            window.right_click(("row", 1_usize), cx);
+        });
+        cx.run_until_parked();
+        choose(cx, window, "Delete…");
+        click(cx, window, button);
+        wait_until_closed(cx, window);
+    }
+    wait_for_label(cx, window, "count", "0");
+    let written = server.written();
+    assert_eq!(written.len(), 1, "{written:?}");
+    let (method, path) = (&*written[0].method, &*written[0].path);
+    assert_eq!(
+        (method, path),
+        ("DELETE", "/api/v1/namespaces/shop/pods/web-1")
+    );
+    // A new pod with this name would have another one.
+    assert!(written[0].body.contains("uid-of-web-1"));
+}
+
+#[gpui_kit::test]
+async fn deleting_a_namespace_takes_its_name(cx: &mut TestAppContext) {
+    let server = start();
+    let window = open_cluster(cx, &server, "kind-dev").await;
+    click_label(cx, window, "Namespaces");
+    wait_for_label(cx, window, "count", "1");
+    // One group of healthy ones, or no groups at all.
+    let row = with_window(cx, window, |window, _| {
+        usize::from(window.try_find(("row", 1_usize)).is_some())
+    });
+    with_window(cx, window, |window, cx| {
+        window.right_click(("row", row), cx)
+    });
+    cx.run_until_parked();
+    choose(cx, window, "Delete…");
+    let explanation = label(cx, window, "change-explanation");
+    assert!(explanation.starts_with("Everything in it is deleted too"));
+
+    with_window(cx, window, |window, cx| window.input("sho", cx));
+    cx.run_until_parked();
+    press(cx, window, &["enter"]);
+    click(cx, window, "ok");
+    assert!(has_dialog(cx, window));
+    assert!(server.written().is_empty());
+
+    click(cx, window, "change-name");
+    with_window(cx, window, |window, cx| window.input("p", cx));
+    cx.run_until_parked();
+    press(cx, window, &["enter"]);
+    wait_until_closed(cx, window);
+    let written = server.written();
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert_eq!(written[0].path, "/api/v1/namespaces/shop");
 }

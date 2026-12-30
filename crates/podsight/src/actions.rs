@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gpui_kit::{
     App, Entity,
     component::menu::{PopupMenu, PopupMenuItem},
+    prelude::*,
 };
 use podsight_core::{Action, Backend, Cluster, ResourceRef};
 
@@ -30,8 +31,7 @@ impl Actions {
     /// What there is to do with a resource. Nothing until the cluster has said
     /// what it can do.
     pub fn of(&self, about: &ResourceRef, cx: &App) -> Vec<Action> {
-        let actions = self.kinds.read(cx).actions(&about.kind).iter().copied();
-        actions.filter(|it| *it != Action::Delete).collect()
+        self.kinds.read(cx).actions(&about.kind).to_vec()
     }
 
     /// Adds them to a menu. In a read-only cluster they are there too, so that
@@ -47,6 +47,7 @@ impl Actions {
             // The dots say that it asks something first.
             let item = PopupMenuItem::new(format!("{}…", upper(action.verb())))
                 .disabled(is_read_only)
+                .when(action == Action::Delete, PopupMenuItem::danger)
                 .on_click(move |_, window, cx| {
                     let (backend, cluster) = (this.backend.clone(), this.cluster.clone());
                     let about = about.clone();

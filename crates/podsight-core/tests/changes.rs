@@ -53,6 +53,7 @@ fn restarts_like_kubectl() {
     let web = look_up(&backend, &cluster, &web(), Action::Restart);
     assert_eq!((web.context(), web.replicas()), ("kind-dev", None));
     assert!(web.age(SystemTime::now()).is_some());
+    assert_eq!(web.owner(), None);
     let change = web.restart();
     assert!(server.written().is_empty(), "looking changes nothing");
 

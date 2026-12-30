@@ -51,7 +51,7 @@ Finish milestones in order. Each ends in something usable.
 
 - [x] Confirmation dialog that names the context, namespace and resource
 - [x] Per-context read-only mode, on by default except for `kind-` contexts
-- [ ] Restart, scale, delete
+- [x] Restart, scale, delete
 - [ ] Edit YAML with a diff before applying
 
 **Done when:** no change can reach a cluster without confirmation, and tests prove it.
