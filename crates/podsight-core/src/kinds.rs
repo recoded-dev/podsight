@@ -168,7 +168,8 @@ impl ResourceRef {
         }
     }
 
-    pub(crate) fn namespace(&self) -> Option<&str> {
+    /// `None` for something that is in no namespace.
+    pub fn namespace(&self) -> Option<&str> {
         self.kind.is_namespaced.then_some(&self.namespace)
     }
 

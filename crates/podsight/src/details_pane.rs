@@ -9,6 +9,7 @@ use gpui_kit::{
         breadcrumb::{Breadcrumb, BreadcrumbItem},
         button::{Button, ButtonVariants},
         label::Label,
+        menu::DropdownMenu,
     },
     div,
     prelude::*,
@@ -18,6 +19,7 @@ use podsight_core::{Backend, Cluster, WatchState};
 
 use crate::{
     about::About,
+    actions::Actions,
     details_view::{DetailsView, Follow, Page, Target},
     kinds::Kinds,
 };
@@ -34,6 +36,7 @@ pub struct DetailsPane {
     backend: Rc<Backend>,
     cluster: Cluster,
     kinds: Entity<Kinds>,
+    actions: Actions,
     /// The first one was opened first.
     behind: Vec<Step>,
     current: Loaded,
@@ -95,6 +98,7 @@ impl DetailsPane {
             backend: backend.clone(),
             cluster: cluster.clone(),
             kinds: kinds.clone(),
+            actions: Actions::new(backend.clone(), cluster.clone(), kinds.clone()),
             behind: Vec::new(),
             ahead: Vec::new(),
             is_tab: false,
@@ -248,6 +252,7 @@ impl DetailsPane {
                             .child(about.what_and_where()),
                     ),
             )
+            .children(self.actions_button(cx))
             .when(!self.is_tab, |header| {
                 let open = icon_button("open-in-tab", IconName::Maximize, "Open in tab");
                 let close = icon_button("close-details", IconName::Close, "Close details");
@@ -264,6 +269,23 @@ impl DetailsPane {
                         ),
                 )
             })
+    }
+
+    fn actions_button(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let about = self.about(cx);
+        // A container is changed through its pod.
+        let resource = about.is(&about.resource).then(|| about.resource.clone())?;
+        if self.actions.of(&resource, cx).is_empty() {
+            return None;
+        }
+        let actions = self.actions.clone();
+        let button = icon_button("actions", IconName::Ellipsis, "Actions");
+        Some(
+            div()
+                .flex_shrink_0()
+                .self_start()
+                .child(button.dropdown_menu(move |menu, _, cx| actions.menu(&resource, menu, cx))),
+        )
     }
 
     /// The way from the first resource to this one.

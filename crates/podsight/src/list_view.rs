@@ -33,6 +33,7 @@ use podsight_core::{
 
 use crate::{
     about::About,
+    actions::Actions,
     details_pane::{DetailsPane, PaneEvent},
     item::Item,
     kinds::Kinds,
@@ -118,7 +119,10 @@ impl ListView {
     ) -> Self {
         let settings = list_settings(&kind, cx);
         let table = cx.new(|cx| {
-            TableState::new(ResourceTable::new(kind.clone(), settings), window, cx)
+            let mut table = ResourceTable::new(kind.clone(), settings);
+            let actions = Actions::new(backend.clone(), cluster.clone(), kinds.clone());
+            table.actions = Some(actions);
+            TableState::new(table, window, cx)
                 .loop_selection(false)
                 .col_movable(false)
                 .col_selectable(false)

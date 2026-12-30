@@ -3,6 +3,8 @@
 mod fake_cluster;
 mod support;
 
+use std::time::SystemTime;
+
 use fake_cluster::{FakeCluster, RUNNING, Written};
 use podsight_core::{
     Action, Backend, Change, Cluster, Error, ResourceKind, ResourceRef, Result, Subject,
@@ -50,7 +52,7 @@ fn restarts_like_kubectl() {
     let (server, backend, cluster) = start();
     let web = look_up(&backend, &cluster, &web(), Action::Restart);
     assert_eq!((web.context(), web.replicas()), ("kind-dev", None));
-    assert!(web.created().is_some());
+    assert!(web.age(SystemTime::now()).is_some());
     let change = web.restart();
     assert!(server.written().is_empty(), "looking changes nothing");
 

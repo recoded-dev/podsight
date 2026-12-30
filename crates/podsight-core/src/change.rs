@@ -15,7 +15,7 @@ use kube::{
     core::{DynamicObject, Request, Resource},
 };
 
-use crate::{Cluster, Error, ResourceKind, ResourceRef, Result, resources::time};
+use crate::{Cluster, Error, ResourceKind, ResourceRef, Result, pods::age, resources::time};
 
 /// Who made a change, for Kubernetes' own records.
 const MANAGER: &str = "podsight";
@@ -67,8 +67,8 @@ impl Subject {
         &self.about
     }
 
-    pub fn created(&self) -> Option<SystemTime> {
-        self.created
+    pub fn age(&self, now: SystemTime) -> Option<String> {
+        Some(age(self.created?, now))
     }
 
     /// How many pods it should have. Only known when asked with

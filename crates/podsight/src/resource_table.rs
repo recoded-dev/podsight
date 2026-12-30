@@ -11,6 +11,7 @@ use gpui_kit::{
     base::SelectionKey,
     component::{
         ActiveTheme, StyledExt,
+        menu::PopupMenu,
         table::{Column, ColumnSort, TableDelegate, TableState},
         tooltip::Tooltip,
     },
@@ -23,6 +24,7 @@ use podsight_core::{
 };
 
 use crate::{
+    actions::Actions,
     amount,
     item::{Columns, Field, Item, ListColumn, compare_cells},
     status::{STATUS_GAP, STATUS_ICON, status_label},
@@ -233,6 +235,8 @@ impl EventEmitter<Clicked> for TableState<ResourceTable> {}
 
 /// The rows and columns of a list.
 pub struct ResourceTable {
+    /// For the menu of a row.
+    pub actions: Option<Actions>,
     kind: ResourceKind,
     items: Vec<Item>,
     columns: Columns,
@@ -268,6 +272,7 @@ pub struct ResourceTable {
 impl ResourceTable {
     pub fn new(kind: ResourceKind, settings: ListSettings) -> Self {
         let mut this = Self {
+            actions: None,
             items: Vec::new(),
             columns: if kind == ResourceKind::pod() {
                 Columns::of_pods()
@@ -788,6 +793,19 @@ impl TableDelegate for ResourceTable {
                         .child(count.to_string()),
                 ),
         )
+    }
+
+    fn context_menu(
+        &mut self,
+        row: usize,
+        menu: PopupMenu,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        match (&self.actions, self.item(row)) {
+            (Some(actions), Some(item)) => actions.menu(&item.reference(&self.kind), menu, cx),
+            _ => menu,
+        }
     }
 
     fn render_td(

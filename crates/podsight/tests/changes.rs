@@ -2,11 +2,11 @@
 
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{AnyWindowHandle, TestAppContext, test::TestWindowExt};
 use support::{
-    click,
+    click, click_label,
     fake_cluster::{FakeCluster, RUNNING},
     label, named_contexts, open, press, wait_for_label, with_window,
 };
@@ -34,6 +34,65 @@ fn close_with(cx: &mut TestAppContext, window: AnyWindowHandle, button: &'static
     click(cx, window, button);
     cx.executor().advance_clock(Duration::from_secs(1));
     assert!(!has_dialog(cx, window));
+}
+
+/// A cluster with the Deployment `web` in the namespace `shop`.
+fn start() -> FakeCluster {
+    let server = FakeCluster::start();
+    let columns = [("Name", "string")];
+    server.add_kind("apps/v1", "deployments", "Deployment", true, &columns);
+    let spec = r#""spec":{"replicas":3}"#;
+    server.put_object("deployments", "shop", "web", r#""web""#, "", spec);
+    server.put_pod("shop", "web-1", RUNNING);
+    server
+}
+
+/// Goes to the Deployments and opens the menu of `web`.
+async fn open_row_menu(
+    cx: &mut TestAppContext,
+    server: &FakeCluster,
+    context: &str,
+) -> AnyWindowHandle {
+    let window = open_cluster(cx, server, context).await;
+    click_label(cx, window, "Deployments");
+    wait_for_label(cx, window, "count", "1");
+    with_window(cx, window, |window, cx| {
+        window.right_click(("row", 1_usize), cx);
+    });
+    cx.run_until_parked();
+    window
+}
+
+fn click_item(cx: &mut TestAppContext, window: AnyWindowHandle, item: &str) {
+    with_window(cx, window, |window, cx| {
+        let mut menu = window.within("popup-menu");
+        let found = menu.find_by_label(item);
+        let id = found.path().last().expect("an id").clone();
+        menu.click(id, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Chooses something in a menu, and waits until the cluster has said what there
+/// is now.
+fn choose(cx: &mut TestAppContext, window: AnyWindowHandle, item: &str) {
+    click_item(cx, window, item);
+    wait_until_ready(cx, window);
+}
+
+/// Only what the cluster itself said has an age.
+fn wait_until_ready(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    wait_for_label(cx, window, "change-resource", "Deployment web, created ");
+}
+
+/// After a yes, the dialog stays until the cluster answers.
+fn wait_until_closed(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    let start = Instant::now();
+    while has_dialog(cx, window) {
+        assert!(start.elapsed() < Duration::from_secs(20), "it stays open");
+        std::thread::sleep(Duration::from_millis(5));
+        cx.executor().advance_clock(Duration::from_millis(100));
+    }
 }
 
 fn has_dialog(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
@@ -90,4 +149,101 @@ async fn allowing_changes_is_only_for_this_connection(cx: &mut TestAppContext) {
     click(cx, window, "context-kind-other");
     wait_for_label(cx, window, "status", "Live");
     assert_eq!(label(cx, window, "lock"), "Changes allowed");
+}
+
+#[gpui_kit::test]
+async fn a_restart_is_only_sent_after_a_yes(cx: &mut TestAppContext) {
+    let server = start();
+    let window = open_row_menu(cx, &server, "kind-dev").await;
+    choose(cx, window, "Restart…");
+    let context = label(cx, window, "change-context");
+    let namespace = label(cx, window, "change-namespace");
+    assert_eq!((&*context, &*namespace), ("kind-dev", "shop"));
+
+    // Neither the button, nor Escape, nor Enter, which presses Cancel.
+    close_with(cx, window, "cancel");
+    for key in ["escape", "enter"] {
+        with_window(cx, window, |window, cx| {
+            window.right_click(("row", 1_usize), cx);
+        });
+        choose(cx, window, "Restart…");
+        press(cx, window, &[key]);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert!(!has_dialog(cx, window), "{key}");
+    }
+    assert!(server.written().is_empty());
+
+    // The arrow keys and the shortcuts work again.
+    press(cx, window, &["down", "enter"]);
+    assert_eq!(label(cx, window, "details-of"), "web");
+
+    // The same from the details.
+    click(cx, window, "actions");
+    choose(cx, window, "Restart…");
+    click(cx, window, "ok");
+    wait_until_closed(cx, window);
+    let written = server.written();
+    assert_eq!(written.len(), 1, "{written:?}");
+    let (method, path) = (&*written[0].method, &*written[0].path);
+    assert_eq!(
+        (method, path),
+        ("PATCH", "/apis/apps/v1/namespaces/shop/deployments/web")
+    );
+    press(cx, window, &["secondary-t"]);
+    assert_eq!(label(cx, window, "cluster"), "");
+}
+
+#[gpui_kit::test]
+async fn a_failed_change_says_why_and_can_be_tried_again(cx: &mut TestAppContext) {
+    let server = start();
+    let window = open_row_menu(cx, &server, "kind-dev").await;
+    choose(cx, window, "Restart…");
+    server.refuse_next("403 Forbidden", "User \"me\" cannot patch deployments");
+    click(cx, window, "ok");
+    let problem = "You are not allowed to restart the deployments in namespace shop.";
+    wait_for_label(cx, window, "change-problem", problem);
+    assert_eq!(server.written().len(), 1);
+
+    // The cluster hangs up, so nobody knows what happened. PodSight leaves
+    // it at that.
+    wait_until_ready(cx, window);
+    server.hang_up_next();
+    click(cx, window, "ok");
+    wait_for_label(cx, window, "change-problem", "Kubernetes did not answer");
+    assert_eq!(server.written().len(), 2);
+
+    wait_until_ready(cx, window);
+    click(cx, window, "ok");
+    wait_until_closed(cx, window);
+    assert_eq!(server.written().len(), 3);
+}
+
+#[gpui_kit::test]
+async fn something_that_is_gone_can_not_be_changed(cx: &mut TestAppContext) {
+    let server = start();
+    let window = open_row_menu(cx, &server, "kind-dev").await;
+    server.delete("deployments", "shop", "web");
+    click_item(cx, window, "Restart…");
+    wait_for_label(cx, window, "change-problem", "It does not exist anymore.");
+    click(cx, window, "ok");
+    assert!(has_dialog(cx, window));
+    close_with(cx, window, "cancel");
+    assert!(server.written().is_empty());
+}
+
+#[gpui_kit::test]
+async fn a_read_only_cluster_shows_what_would_be_possible(cx: &mut TestAppContext) {
+    let server = start();
+    let window = open_row_menu(cx, &server, "shop-production").await;
+    click_item(cx, window, "Restart…");
+    assert!(!has_dialog(cx, window));
+    press(cx, window, &["escape"]);
+
+    click(cx, window, "lock");
+    close_with(cx, window, "ok");
+    with_window(cx, window, |window, cx| {
+        window.right_click(("row", 1_usize), cx);
+    });
+    choose(cx, window, "Restart…");
+    assert_eq!(label(cx, window, "change-context"), "shop-production");
 }

@@ -6,7 +6,7 @@ use std::{
 };
 
 use gpui_kit::{Context, SharedString, Task};
-use podsight_core::{Backend, Cluster, Link, ResourceKind, ResourceRef};
+use podsight_core::{Action, Backend, Cluster, Link, ResourceKind, ResourceRef};
 
 /// How old the answer has to be to ask again.
 const MAX_AGE: Duration = Duration::from_secs(60);
@@ -17,6 +17,8 @@ pub struct Kinds {
     cluster: Cluster,
     /// Only pods until the cluster answered.
     all: Vec<ResourceKind>,
+    /// What can be done with each, in the same order.
+    actions: Vec<Vec<Action>>,
     /// Why the others are missing.
     problem: Option<SharedString>,
     asked: Instant,
@@ -29,6 +31,7 @@ impl Kinds {
             backend,
             cluster,
             all: vec![ResourceKind::pod()],
+            actions: vec![Vec::new()],
             problem: None,
             asked: Instant::now(),
             _asking: Task::ready(()),
@@ -39,6 +42,12 @@ impl Kinds {
 
     pub fn all(&self) -> &[ResourceKind] {
         &self.all
+    }
+
+    /// None until the cluster answered.
+    pub fn actions(&self, kind: &ResourceKind) -> &[Action] {
+        let place = self.all.iter().position(|it| it == kind);
+        place.map_or(&[], |place| &self.actions[place])
     }
 
     pub fn problem(&self) -> Option<&SharedString> {
@@ -65,7 +74,8 @@ impl Kinds {
             this.update(cx, |this, cx| {
                 match kinds {
                     Ok(kinds) => {
-                        this.all = kinds.into_iter().map(|found| found.kind).collect();
+                        let kinds = kinds.into_iter().map(|found| (found.kind, found.actions));
+                        (this.all, this.actions) = kinds.unzip();
                         this.problem = None;
                     }
                     // What was there before is still a good guess.

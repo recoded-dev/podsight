@@ -49,8 +49,8 @@ Finish milestones in order. Each ends in something usable.
 
 ## M4: Changes
 
-- [ ] Confirmation dialog that names the context, namespace and resource
-- [ ] Per-context read-only mode, on by default except for `kind-` contexts
+- [x] Confirmation dialog that names the context, namespace and resource
+- [x] Per-context read-only mode, on by default except for `kind-` contexts
 - [ ] Restart, scale, delete
 - [ ] Edit YAML with a diff before applying
 
