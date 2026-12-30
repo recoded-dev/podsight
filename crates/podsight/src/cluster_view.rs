@@ -717,11 +717,7 @@ impl ClusterView {
             .tooltip(tooltip)
             .on_click(cx.listener(move |this, _, window, cx| {
                 if is_read_only {
-                    let view = cx.weak_entity();
-                    let when_allowed = move |cx: &mut App| {
-                        view.update(cx, |_, cx| cx.notify()).ok();
-                    };
-                    allow_changes(&this.cluster, when_allowed, window, cx);
+                    allow_changes(&this.cluster, |_, _| {}, window, cx);
                 } else {
                     this.cluster.set_read_only(true);
                     cx.notify();

@@ -252,10 +252,18 @@ async fn a_read_only_cluster_shows_what_would_be_possible(cx: &mut TestAppContex
     let window = open_row_menu(cx, &server, "shop-production").await;
     click_item(cx, window, "Restart…");
     assert!(!has_dialog(cx, window));
-    press(cx, window, &["escape"]);
+    // The way out is in the same menu.
+    click_item(cx, window, "Allow changes…");
+    assert!(has_dialog(cx, window));
+    close_with(cx, window, "cancel");
+    assert_eq!(label(cx, window, "lock"), "Read-only");
 
-    click(cx, window, "lock");
+    with_window(cx, window, |window, cx| {
+        window.right_click(("row", 1_usize), cx);
+    });
+    click_item(cx, window, "Allow changes…");
     close_with(cx, window, "ok");
+    assert_eq!(label(cx, window, "lock"), "Changes allowed");
     with_window(cx, window, |window, cx| {
         window.right_click(("row", 1_usize), cx);
     });
@@ -434,6 +442,31 @@ fn review(cx: &mut TestAppContext, window: AnyWindowHandle) {
     press(cx, window, &["secondary-s"]);
     wait_for_label(cx, window, "change-diff", "---");
     wait_until_ready(cx, window);
+}
+
+#[gpui_kit::test]
+async fn editing_in_a_read_only_cluster_first_asks_to_allow_it(cx: &mut TestAppContext) {
+    let server = start();
+    let window = open_cluster(cx, &server, "shop-production").await;
+    click_label(cx, window, "Deployments");
+    wait_for_label(cx, window, "count", "1");
+    click(cx, window, ("row", 1_usize));
+    click(cx, window, "YAML");
+    wait_for_label(cx, window, "yaml-edit", "Edit…");
+    click(cx, window, "yaml-edit");
+    close_with(cx, window, "cancel");
+    assert_eq!(label(cx, window, "lock"), "Read-only");
+    assert_eq!(label(cx, window, "yaml-edit"), "Edit…");
+
+    // After a yes, it goes on with what the user wanted, and typing works.
+    click(cx, window, "yaml-edit");
+    close_with(cx, window, "ok");
+    assert_eq!(label(cx, window, "lock"), "Changes allowed");
+    wait_for_label(cx, window, "yaml-review", "Review changes");
+    replace(cx, window, "replicas: 3", "replicas: 4");
+    review(cx, window);
+    assert_eq!(label(cx, window, "change-context"), "shop-production");
+    assert!(server.written().is_empty());
 }
 
 #[gpui_kit::test]

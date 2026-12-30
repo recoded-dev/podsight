@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use gpui_kit::{
     AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, Task, Window, actions,
+    Styled, Subscription, Task, Window, actions, assets,
     base::TestSupportExt,
     component::{
         ActiveTheme, Disableable, IconName, Sizable, StyledExt,
@@ -17,7 +17,7 @@ use podsight_core::{Action, Edit, Manifest, ResourceRef, Subject, WatchState};
 
 use crate::{
     actions::Actions,
-    confirm::{Confirmation, discard_edits, sentence, what},
+    confirm::{Confirmation, allow_changes, discard_edits, sentence, what},
     text::{edit_text, read_only_editor},
 };
 
@@ -151,6 +151,20 @@ impl YamlView {
     /// Whether something gets lost when this view goes away.
     pub fn has_changes(&self) -> bool {
         self.editing.as_ref().is_some_and(|it| it.has_changes)
+    }
+
+    /// In a read-only cluster, the user has to allow changes first.
+    fn ask_to_edit(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let cluster = &self.actions.cluster;
+        if !cluster.is_read_only() {
+            cx.emit(WantsEdit);
+            return;
+        }
+        let this = cx.weak_entity();
+        let edit = move |_: &mut Window, cx: &mut gpui_kit::App| {
+            this.update(cx, |_, cx| cx.emit(WantsEdit)).ok();
+        };
+        allow_changes(cluster, edit, window, cx);
     }
 
     /// Starts from what the cluster has right now.
@@ -342,13 +356,20 @@ impl YamlView {
                     Button::new("yaml-edit")
                         .outline()
                         .small()
-                        .label("Edit")
-                        .loading(self.starting.is_some())
-                        .disabled(is_read_only)
-                        .when(is_read_only, |button| {
-                            button.tooltip("Read-only: the lock on the left allows changes")
+                        // A button that does nothing wouldn't say why.
+                        .map(|button| {
+                            if is_read_only {
+                                let tooltip = "This cluster is read-only. Click to allow changes.";
+                                button
+                                    .icon(assets::IconName::Lock)
+                                    .label("Edit…")
+                                    .tooltip(tooltip)
+                            } else {
+                                button.label("Edit")
+                            }
                         })
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(WantsEdit))),
+                        .loading(self.starting.is_some())
+                        .on_click(cx.listener(|this, _, window, cx| this.ask_to_edit(window, cx))),
                 )
             })
             .when(manifest.has_hidden_values(), |toolbar| {
