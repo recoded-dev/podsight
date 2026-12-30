@@ -13,7 +13,7 @@ use gpui_kit::{
 use podsight_core::{Link, ResourceRef};
 
 use crate::{
-    details_view::{DetailsView, Follow},
+    details_view::{DetailsView, Follow, Target},
     overview::fact,
     text::{LINE_HEIGHT, text},
 };
@@ -36,10 +36,13 @@ pub fn link(label: impl Into<SharedString>, to: ResourceRef, cx: &Context<Detail
             // The second click of a double-click would hit whatever is now in
             // the same place.
             if click.click_count() < 2 {
-                cx.emit(Follow {
-                    to: to.clone(),
-                    in_tab: click.modifiers().secondary(cx),
-                });
+                let target = if click.modifiers().secondary(cx) {
+                    Target::BackgroundTab
+                } else {
+                    Target::Here
+                };
+                let to = to.clone().into();
+                cx.emit(Follow { to, target });
             }
         }))
 }

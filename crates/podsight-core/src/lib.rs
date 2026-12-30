@@ -18,6 +18,7 @@ mod pods;
 mod resource_details;
 mod resources;
 mod settings;
+mod setup;
 mod shell_path;
 mod status;
 mod table;
@@ -30,7 +31,7 @@ pub use content::{Content, Entry, Ingress, PodFilter, Route, Service, ServicePor
 pub use contexts::is_namespace_name;
 pub use contexts::{ClusterContext, Contexts};
 pub use details::{
-    Container, ContainerRole, ContainerState, Exit, Limits, PodCondition, PodDetails,
+    Container, ContainerRole, ContainerState, Exit, ImageId, Limits, PodCondition, PodDetails,
 };
 pub use error::{Error, Result};
 pub use events::{PodEvent, newest_first};
@@ -44,6 +45,7 @@ pub use pods::PodRow;
 pub use resource_details::{Condition, ResourceDetails};
 pub use resources::{Cell, ResourceRow, duration};
 pub use settings::{ListSettings, Settings};
+pub use setup::{Check, CheckAbout, Mount, MountSource, Setup, Variable};
 pub use status::Status;
 pub use table::TableColumn;
 pub use totals::{Totals, totals};

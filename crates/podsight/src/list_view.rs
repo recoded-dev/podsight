@@ -32,6 +32,7 @@ use podsight_core::{
 };
 
 use crate::{
+    about::About,
     details_pane::{DetailsPane, PaneEvent},
     item::Item,
     kinds::Kinds,
@@ -95,8 +96,8 @@ struct Watched {
 pub enum ListEvent {
     /// Move these details from the panel to a tab, and show it.
     MoveToTab(Entity<DetailsPane>),
-    /// Open a tab without showing it.
-    OpenInBackground(ResourceRef),
+    /// Open a tab, and maybe show it.
+    OpenTab { about: About, is_shown: bool },
     /// Go to the pods in this namespace.
     ShowPods(String),
     /// Connect to the cluster again.
@@ -155,7 +156,10 @@ impl ListView {
             cx.subscribe_in(&table, window, |this, _, clicked: &Clicked, window, cx| {
                 let about = clicked.item.reference(&this.kind);
                 if clicked.in_tab {
-                    cx.emit(ListEvent::OpenInBackground(about));
+                    cx.emit(ListEvent::OpenTab {
+                        about: about.into(),
+                        is_shown: false,
+                    });
                 } else {
                     this.open(about, window, cx);
                 }
@@ -498,7 +502,7 @@ impl ListView {
             return;
         }
         let open = self.details.as_ref();
-        if open.is_some_and(|details| *details.view.read(cx).about(cx) == about) {
+        if open.is_some_and(|details| details.view.read(cx).about(cx).is(&about)) {
             return;
         }
         self.details = Some(self.details_of(about, window, cx));
@@ -514,15 +518,16 @@ impl ListView {
         let row = about.clone();
         let view = cx.new(|cx| {
             let (backend, cluster) = (&self.backend, &self.cluster);
-            DetailsPane::new(backend, cluster, &self.kinds, about, window, cx)
+            DetailsPane::new(backend, cluster, &self.kinds, about.into(), window, cx)
         });
         Details {
             _events: cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                 PaneEvent::Close => this.close(window, cx),
                 PaneEvent::OpenInTab => this.move_to_tab(cx),
-                PaneEvent::OpenInBackground(about) => {
-                    cx.emit(ListEvent::OpenInBackground(about.clone()));
-                }
+                PaneEvent::OpenTab { about, is_shown } => cx.emit(ListEvent::OpenTab {
+                    about: about.clone(),
+                    is_shown: *is_shown,
+                }),
             }),
             row,
             view,

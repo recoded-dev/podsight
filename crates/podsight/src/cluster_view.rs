@@ -17,10 +17,11 @@ use gpui_kit::{
     prelude::*,
     px, rems,
 };
-use podsight_core::{Backend, Cluster, ResourceKind, ResourceRef, WatchState};
+use podsight_core::{Backend, Cluster, ResourceKind, WatchState};
 
 use crate::{
-    details_pane::{DetailsPane, PaneEvent, what_and_where},
+    about::About,
+    details_pane::{DetailsPane, PaneEvent},
     details_view::DetailsView,
     kind_groups::{KindGroup, group_kinds},
     kinds::Kinds,
@@ -196,7 +197,9 @@ impl ClusterView {
             _subscriptions: [
                 cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                     ListEvent::MoveToTab(view) => this.move_to_tab(view, window, cx),
-                    ListEvent::OpenInBackground(about) => this.open_tab(about, window, cx),
+                    ListEvent::OpenTab { about, is_shown } => {
+                        this.open_tab(about, *is_shown, window, cx);
+                    }
                     ListEvent::ShowPods(namespace) => {
                         let chosen = Namespaces::from([namespace.clone()]);
                         this.namespaces
@@ -247,8 +250,8 @@ impl ClusterView {
         let mut choices = Vec::new();
         for (place, tab) in self.tabs.iter().enumerate() {
             let about = tab.view.read(cx).about(cx);
-            let what = what_and_where(about);
-            choices.push(Choice::new(Place::Tab(place), about.name.clone(), what));
+            let (name, what) = (about.name().to_owned(), about.what_and_where());
+            choices.push(Choice::new(Place::Tab(place), name, what));
         }
         let mut groups = group_kinds(self.kinds.read(cx).all());
         groups.reverse();
@@ -273,7 +276,7 @@ impl ClusterView {
             }
             choices.extend(page.items(cx).iter().map(|item| {
                 let about = item.reference(page.kind());
-                let what = what_and_where(&about);
+                let what = About::from(about.clone()).what_and_where();
                 Choice::new(Place::Resource(about), item.name().to_owned(), what)
             }));
         }
@@ -339,7 +342,9 @@ impl ClusterView {
                         }
                     }
                     PaneEvent::OpenInTab => {}
-                    PaneEvent::OpenInBackground(about) => this.open_tab(about, window, cx),
+                    PaneEvent::OpenTab { about, is_shown } => {
+                        this.open_tab(about, *is_shown, window, cx);
+                    }
                 }),
                 // A tab shows whether something needs attention.
                 cx.observe(&view, |_, _, cx| cx.notify()),
@@ -365,8 +370,15 @@ impl ClusterView {
         self.show_tab(Some(place), window, cx);
     }
 
-    /// The page on screen stays in front, so the user can open several.
-    fn open_tab(&mut self, about: &ResourceRef, window: &mut Window, cx: &mut Context<Self>) {
+    /// Without `is_shown`, the page on screen stays in front, so the user can
+    /// open several.
+    fn open_tab(
+        &mut self,
+        about: &About,
+        is_shown: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.tab_of(about, cx).is_none() {
             let view = cx.new(|cx| {
                 let (backend, cluster) = (&self.backend, &self.cluster);
@@ -375,9 +387,12 @@ impl ClusterView {
             self.add_tab(view, window, cx);
             cx.notify();
         }
+        if is_shown {
+            self.show_tab(self.tab_of(about, cx), window, cx);
+        }
     }
 
-    fn tab_of(&self, about: &ResourceRef, cx: &App) -> Option<usize> {
+    fn tab_of(&self, about: &About, cx: &App) -> Option<usize> {
         let mut tabs = self.tabs.iter();
         tabs.position(|tab| tab.view.read(cx).about(cx) == about)
     }
@@ -448,19 +463,18 @@ impl ClusterView {
             let view = tab.view.read(cx);
             let needs_attention = view.view().read(cx).needs_attention();
             let about = view.about(cx);
-            let name = SharedString::from(about.name.clone());
-            // A Deployment and its Service often have the same name.
-            let kind = &about.kind;
-            let kind = (*kind != ResourceKind::pod()).then(|| kind.name.clone());
+            let name = SharedString::from(about.name().to_owned());
+            let hint = about.hint();
             let mut label = name.to_string();
-            if let Some(kind) = &kind {
-                label = format!("{label}, {kind}");
+            if let Some(hint) = &hint {
+                label = format!("{label}, {hint}");
             }
             if needs_attention {
                 label.push_str(", needs attention");
             }
+            let is_container = about.container.is_some();
             let id = SharedString::from(format!("tab-{name}"));
-            let about = format!("{name}, {}", what_and_where(about));
+            let about = format!("{name}, {}", about.what_and_where());
             Tab::new()
                 .aria_label(label.clone())
                 .child(
@@ -479,12 +493,21 @@ impl ClusterView {
                                     .text_color(cx.theme().red),
                             )
                         })
-                        .child(div().min_w_0().truncate().child(name.clone()))
-                        .children(kind.map(|kind| {
+                        .child(
                             div()
-                                .flex_shrink_0()
+                                .when(is_container, Styled::flex_shrink_0)
+                                .min_w_0()
+                                .truncate()
+                                .child(name.clone()),
+                        )
+                        .children(hint.map(|hint| {
+                            div()
+                                // The name of a pod can be long.
+                                .when(!is_container, Styled::flex_shrink_0)
+                                .min_w_0()
+                                .truncate()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(kind)
+                                .child(hint)
                         }))
                         .tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx)),
                 )

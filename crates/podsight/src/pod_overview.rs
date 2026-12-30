@@ -3,15 +3,14 @@
 use std::time::SystemTime;
 
 use gpui_kit::{
-    App, ClickEvent, Context, IntoElement, ParentElement, Role, SharedString, Styled,
+    AnyElement, App, ClickEvent, Context, IntoElement, ParentElement, Role, SharedString, Styled,
     base::TestSupportExt,
-    component::{ActiveTheme, IconName, Sizable, StyledExt, tag::Tag},
+    component::{ActiveTheme, IconName, StyledExt},
     div,
     prelude::*,
 };
 use podsight_core::{
-    Container, ContainerRole, ContainerState, Limits, Link, PodCondition, PodDetails, Usage,
-    WatchState, explain,
+    Container, ContainerState, Link, PodCondition, PodDetails, WatchState, explain,
 };
 
 use crate::{
@@ -19,7 +18,6 @@ use crate::{
     details_view::{DetailsView, Page},
     explanation_box::explanation_box,
     overview::{fact, section, status_fact},
-    status::status_label,
     text::{line_icon, text, upper},
 };
 
@@ -38,16 +36,44 @@ impl DetailsView {
                 ("Memory", amount::memory(usage.memory)),
             ];
         }
-        let reason = match &self.usage.state {
-            WatchState::Loading => return Vec::new(),
+        let problem = self.usage_problem();
+        problem.map(|it| ("Usage", it)).into_iter().collect()
+    }
+
+    /// Why it is not known what something uses.
+    pub(crate) fn usage_problem(&self) -> Option<String> {
+        Some(match &self.usage.state {
+            WatchState::Loading => return None,
             WatchState::Live => {
                 "Not measured yet. That can take a minute after a pod starts.".to_owned()
             }
             WatchState::Reconnecting { message }
             | WatchState::Stopped { message }
             | WatchState::Incomplete { message } => upper(message),
-        };
-        vec![("Usage", reason)]
+        })
+    }
+
+    /// What is wrong with this pod, or with the only container in it.
+    pub(crate) fn explanation(
+        &self,
+        details: &PodDetails,
+        now: SystemTime,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        // Events can change the explanation, so wait until they are there.
+        let events = &self.events.as_ref()?.list;
+        if events.state == WatchState::Loading {
+            return None;
+        }
+        let explanation = explain(details, &events.items, now)?;
+        let logs = explanation.logs.clone();
+        let show_logs = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.open(Page::Logs, window, cx);
+            if let (Some(view), Some(logs)) = (&this.logs, &logs) {
+                view.update(cx, |view, cx| view.show(logs.clone(), window, cx));
+            }
+        });
+        Some(explanation_box(&explanation, show_logs, cx).into_any_element())
     }
 
     pub(crate) fn pod_overview(
@@ -67,24 +93,10 @@ impl DetailsView {
             ("Created by", details.makers.clone()),
             ("Uses", details.needs.clone()),
         ];
-        // Events can change the explanation, so wait until they are there.
-        let events = self.events.as_ref().map(|events| &events.list);
-        let explanation = events
-            .filter(|events| events.state != WatchState::Loading)
-            .and_then(|events| explain(details, &events.items, now));
         div()
             .v_flex()
             .gap_5()
-            .children(explanation.map(|explanation| {
-                let logs = explanation.logs.clone();
-                let show_logs = cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.open(Page::Logs, window, cx);
-                    if let (Some(view), Some(logs)) = (&this.logs, &logs) {
-                        view.update(cx, |view, cx| view.show(logs.clone(), window, cx));
-                    }
-                });
-                explanation_box(&explanation, show_logs, cx)
-            }))
+            .children(self.explanation(details, now, cx))
             .child(
                 div()
                     .v_flex()
@@ -114,11 +126,7 @@ impl DetailsView {
             )
             .child(section("Containers", cx).children({
                 let containers = details.containers.iter();
-                containers.map(|container| {
-                    let usage = self.usage.items.first();
-                    let usage = usage.and_then(|usage| usage.container(&container.name));
-                    container_card(container, usage.filter(|_| !self.is_deleted), cx)
-                })
+                containers.map(|container| self.container_card(container, now, cx))
             }))
             .when(!details.conditions.is_empty(), |overview| {
                 overview.child(
@@ -129,94 +137,6 @@ impl DetailsView {
                 )
             })
     }
-}
-
-/// Such as `Uses 0.25 of 0.5 CPU cores and 64 MiB of 256 MiB memory.`
-fn usage_text(usage: Usage, limits: Limits) -> String {
-    let of = |used: f64, limit: Option<f64>, text: fn(f64) -> String| match limit {
-        Some(limit) => format!("{} of {}", text(used), text(limit)),
-        None => text(used),
-    };
-    format!(
-        "Uses {} CPU cores and {} memory.",
-        of(usage.cpu, limits.cpu, amount::short_cores),
-        of(usage.memory, limits.memory, amount::memory)
-    )
-}
-
-fn container_card(
-    container: &Container,
-    usage: Option<Usage>,
-    cx: &App,
-) -> impl IntoElement + use<> {
-    let usage = usage.map(|usage| usage_text(usage, container.limits));
-    let (health, status) = container.status();
-    let role = match container.role {
-        ContainerRole::Main => None,
-        ContainerRole::Init => Some("Init"),
-        ContainerRole::Sidecar => Some("Sidecar"),
-    };
-    let restarts = match (container.restarts, &container.last_exit) {
-        (0, _) => None,
-        (count, last) => {
-            let times = if count == 1 {
-                "once".to_owned()
-            } else {
-                format!("{count} times")
-            };
-            Some(match last {
-                Some(exit) => format!("Restarted {times}. Last time: {}.", lower(&exit.summary())),
-                None => format!("Restarted {times}."),
-            })
-        }
-    };
-    let message = match &container.state {
-        ContainerState::Waiting { message, .. } => message.clone(),
-        ContainerState::Stopped(exit) => exit.message.clone(),
-        ContainerState::NotStarted | ContainerState::Running => None,
-    };
-    let label = [Some(container.name.clone()), Some(status.clone())]
-        .into_iter()
-        .chain([restarts.clone(), usage.clone()])
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(", ");
-    div()
-        .id(SharedString::from(format!("container-{}", container.name)))
-        .role(Role::Group)
-        .test_support()
-        .aria_label(label)
-        .v_flex()
-        .gap_1()
-        .p_3()
-        .rounded(cx.theme().radius)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .min_w_0()
-                        .font_semibold()
-                        .child(container.name.clone()),
-                )
-                .children(role.map(|role| Tag::secondary().small().child(role))),
-        )
-        .child(status_label(health, status, cx))
-        .children(restarts)
-        .children(usage)
-        .children(message.map(|message| {
-            text("message", message)
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-        }))
-        .child(
-            text("image", container.image.clone())
-                .text_sm()
-                .text_color(cx.theme().muted_foreground),
-        )
 }
 
 fn condition_row(condition: &PodCondition, cx: &App) -> impl IntoElement + use<> {
@@ -249,11 +169,4 @@ fn condition_row(condition: &PodCondition, cx: &App) -> impl IntoElement + use<>
                         .text_color(theme.muted_foreground)
                 })),
         )
-}
-
-/// For the middle of a sentence.
-fn lower(text: &str) -> String {
-    let mut letters = text.chars();
-    let first = letters.next().map(|first| first.to_lowercase());
-    first.into_iter().flatten().chain(letters).collect()
 }

@@ -20,7 +20,7 @@ pub struct Link {
 }
 
 impl Link {
-    fn new(api_version: &str, kind: &str, namespace: &str, name: &str) -> Self {
+    pub(crate) fn new(api_version: &str, kind: &str, namespace: &str, name: &str) -> Self {
         // Without a group, there is only a version.
         let group = api_version.split_once('/').map_or("", |(group, _)| group);
         Self {

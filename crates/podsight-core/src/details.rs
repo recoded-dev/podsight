@@ -5,9 +5,9 @@ use k8s_openapi::api::core::v1::{
 };
 
 use crate::{
-    Health, Link, PodRow,
+    Health, Link, PodRow, Setup,
     links::{makers_of_pod, needs_of_pod},
-    pods::{exit_reason, system_time, waiting_reason},
+    pods::{age, exit_reason, system_time, waiting_reason},
     usage::quantity,
 };
 
@@ -36,6 +36,12 @@ pub struct PodDetails {
 pub struct Container {
     pub name: String,
     pub image: String,
+    /// Tells exactly which image that was, because a tag can move to another
+    /// one. Missing until the image is there.
+    pub image_id: Option<ImageId>,
+    /// Since when it runs.
+    pub started: Option<SystemTime>,
+    pub setup: Setup,
     /// As written in the pod, such as `512Mi`.
     pub memory_limit: Option<String>,
     /// The most it may use.
@@ -46,6 +52,14 @@ pub struct Container {
     pub restarts: u32,
     /// How it stopped the last time, if it was started again since.
     pub last_exit: Option<Exit>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ImageId {
+    /// The same in every registry and cluster, such as `sha256:3f1…`.
+    Digest(String),
+    /// Only known to the node, for an image that never was in a registry.
+    Local(String),
 }
 
 /// What a container may use at most. Without a limit, that is all of the node.
@@ -118,6 +132,20 @@ impl PodDetails {
 }
 
 impl PodDetails {
+    pub fn container(&self, name: &str) -> Option<&Container> {
+        self.containers
+            .iter()
+            .find(|container| container.name == name)
+    }
+
+    /// The same pod as if it had only this container, to explain what is wrong
+    /// with that one.
+    pub fn only(&self, name: &str) -> Self {
+        let mut only = self.clone();
+        only.containers.retain(|container| container.name == name);
+        only
+    }
+
     /// The container whose logs most likely say what is going on: the first
     /// with a problem, else the init container that the others wait for.
     pub fn container_to_read(&self) -> Option<&Container> {
@@ -150,17 +178,22 @@ fn containers(pod: &Pod, status: &PodStatus) -> Vec<Container> {
             ContainerRole::Init
         };
         let status = find(&status.init_container_statuses, &container.name);
-        Container::new(container, role, status)
+        Container::new(pod, container, role, status)
     });
     let main = spec.containers.iter().map(|container| {
         let status = find(&status.container_statuses, &container.name);
-        Container::new(container, ContainerRole::Main, status)
+        Container::new(pod, container, ContainerRole::Main, status)
     });
     init.chain(main).collect()
 }
 
 impl Container {
-    fn new(spec: &api::Container, role: ContainerRole, status: Option<ContainerStatus>) -> Self {
+    fn new(
+        pod: &Pod,
+        spec: &api::Container,
+        role: ContainerRole,
+        status: Option<ContainerStatus>,
+    ) -> Self {
         let status = status.unwrap_or_default();
         let state = status.state.unwrap_or_default();
         let last = status.last_state.and_then(|state| state.terminated);
@@ -171,6 +204,13 @@ impl Container {
         Self {
             name: spec.name.clone(),
             image: spec.image.clone().unwrap_or_default(),
+            image_id: image_id(&status.image_id),
+            started: state
+                .running
+                .as_ref()
+                .and_then(|running| running.started_at.as_ref())
+                .map(system_time),
+            setup: Setup::new(pod, spec),
             limits: Limits {
                 cpu: limit("cpu").and_then(|limit| quantity(&limit)),
                 memory: limit("memory").and_then(|limit| quantity(&limit)),
@@ -193,6 +233,11 @@ impl Container {
             restarts: u32::try_from(status.restart_count).unwrap_or_default(),
             last_exit: last.as_ref().map(Exit::new),
         }
+    }
+
+    /// How long it runs, such as `3h`.
+    pub fn age(&self, now: SystemTime) -> Option<String> {
+        Some(age(self.started?, now))
     }
 
     /// What the container is doing, in plain words.
@@ -235,6 +280,11 @@ impl Exit {
         }
     }
 
+    /// Such as `5m`.
+    pub fn age(&self, now: SystemTime) -> Option<String> {
+        Some(age(self.at?, now))
+    }
+
     /// Such as `Stopped with exit code 1`.
     pub fn summary(&self) -> String {
         match self.reason.as_str() {
@@ -243,6 +293,16 @@ impl Exit {
             _ => format!("Stopped with exit code {}", self.code),
         }
     }
+}
+
+/// Programs that run containers write this in different ways, such as
+/// `docker.io/library/nginx@sha256:3f1…` or only `sha256:3f1…`.
+fn image_id(text: &str) -> Option<ImageId> {
+    if let Some((_, digest)) = text.rsplit_once('@') {
+        return Some(ImageId::Digest(digest.to_owned()));
+    }
+    let start = text.find("sha256:")?;
+    Some(ImageId::Local(text[start..].to_owned()))
 }
 
 /// In the order in which a pod normally gets there. Kubernetes doesn't keep
@@ -377,6 +437,21 @@ mod tests {
             .as_ref()
             .expect("it crashed");
         assert_eq!(last.summary(), "Stopped: out of memory");
+    }
+
+    #[test]
+    fn an_image_is_known_by_its_digest() {
+        let digest = |id: &str| Some(ImageId::Digest(id.to_owned()));
+        for text in [
+            "docker.io/library/nginx@sha256:3f1",
+            "docker-pullable://nginx@sha256:3f1",
+        ] {
+            assert_eq!(image_id(text), digest("sha256:3f1"));
+        }
+        let local = Some(ImageId::Local("sha256:9c2".to_owned()));
+        assert_eq!(image_id("sha256:9c2"), local);
+        assert_eq!(image_id("docker://sha256:9c2"), local);
+        assert_eq!(image_id(""), None, "it was not downloaded yet");
     }
 
     #[test]

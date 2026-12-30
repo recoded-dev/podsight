@@ -70,6 +70,8 @@ The page with namespaces is a `ListView` like the others, that also follows all 
 
 `Palette` gets a list of everything that it can go to when it opens, from the workspace in front: a `Choice` has a name and a `Place`. It closes and reports the chosen place, and `Workspaces` passes it down to who can go there. It only knows the items of pages that were opened, because asking the cluster for every kind would load all of it.
 
+Details are about an `About`: a resource, or one container of a pod. A container's tab follows the whole pod, because Kubernetes has no way to ask for one container, and shows only what belongs to it. `Setup` in the core says how a container is set up. The values of environment variables are left out there, because they are often passwords.
+
 `DetailsPane` is what the panel and the tabs hold. It keeps the details behind and ahead of the ones on screen, like a tab of a browser, and draws the arrows and the path. A few steps in each direction stay loaded, with their watches. Those further away only remember what they were about and which page was open.
 
 A `Link` in `podsight-core` is how Kubernetes points at something: with the name of a kind, which says nothing about whether it is in a namespace or where the API has it. `Kinds` holds what the cluster has and turns it into a `ResourceRef`. A link to a kind that the cluster doesn't have, or that could not be looked up, is only text. `DetailsView` emits `Follow` for a click, and the pane or the tabs do the rest. A pod names its ReplicaSet but not its Deployment. That one is in the name of the ReplicaSet, so no request is needed for it.

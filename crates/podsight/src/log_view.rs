@@ -31,6 +31,8 @@ const END: f64 = 2.;
 pub struct LogView {
     backend: Rc<Backend>,
     cluster: Cluster,
+    /// Shows nothing else, for a tab about one container.
+    only: Option<String>,
     /// Missing until the pod is loaded.
     pod: Option<Arc<PodDetails>>,
     /// What is on screen.
@@ -60,6 +62,7 @@ impl LogView {
     pub fn new(
         backend: &Rc<Backend>,
         cluster: &Cluster,
+        only: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -67,6 +70,7 @@ impl LogView {
         Self {
             backend: backend.clone(),
             cluster: cluster.clone(),
+            only,
             pod: None,
             source: None,
             stream: None,
@@ -87,7 +91,10 @@ impl LogView {
     pub fn set_pod(&mut self, pod: &Arc<PodDetails>, window: &mut Window, cx: &mut Context<Self>) {
         self.pod = Some(pod.clone());
         if self.source.is_none()
-            && let Some(container) = pod.container_to_read()
+            && let Some(container) = match &self.only {
+                Some(name) => pod.container(name),
+                None => pod.container_to_read(),
+            }
         {
             let source = LogSource {
                 containers: vec![container.name.clone()],
@@ -272,7 +279,9 @@ impl LogView {
 
     fn toolbar(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let containers = self.pod.iter().flat_map(|pod| &pod.containers);
+        let is_offered = |name: &str| self.only.as_ref().is_none_or(|only| only == name);
         let containers: Vec<_> = containers
+            .filter(|container| is_offered(&container.name))
             .map(|container| {
                 let name = SharedString::from(container.name.clone());
                 let title = match container.role {

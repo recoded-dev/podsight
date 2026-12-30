@@ -14,14 +14,14 @@ use gpui_kit::{
     prelude::*,
 };
 use podsight_core::{
-    Backend, Cluster, Content, Health, PodDetails, PodEvent, PodFilter, PodRow, PodUsage,
-    ResourceDetails, ResourceKind, ResourceRef, ResourceRow, Watch, WatchState, WatchedList,
+    Backend, Cluster, Container, Content, Health, PodDetails, PodEvent, PodFilter, PodRow,
+    PodUsage, ResourceDetails, ResourceKind, ResourceRow, Watch, WatchState, WatchedList,
     newest_first,
 };
 
 use crate::{
-    event_row::event_row, kinds::Kinds, log_view::LogView, overview::section, text::LINE_HEIGHT,
-    yaml_view::YamlView,
+    about::About, event_row::event_row, kinds::Kinds, log_view::LogView, overview::section,
+    text::LINE_HEIGHT, yaml_view::YamlView,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,8 +33,10 @@ pub(crate) enum Page {
 
 impl Page {
     /// Only pods write logs.
-    fn all(kind: &ResourceKind) -> &'static [Self] {
-        if *kind == ResourceKind::pod() {
+    fn all(about: &About) -> &'static [Self] {
+        if about.container.is_some() {
+            &[Self::Overview, Self::Logs]
+        } else if about.resource.kind == ResourceKind::pod() {
             &[Self::Overview, Self::Logs, Self::Yaml]
         } else {
             &[Self::Overview, Self::Yaml]
@@ -57,7 +59,7 @@ pub struct DetailsView {
     cluster: Cluster,
     /// To know where links lead.
     pub(crate) kinds: Entity<Kinds>,
-    about: ResourceRef,
+    about: About,
     /// The last known ones, also after it was deleted.
     details: Option<Details>,
     pub(crate) is_deleted: bool,
@@ -72,6 +74,8 @@ pub struct DetailsView {
     pub(crate) services: Option<Related<ResourceRow>>,
     /// The values of a Secret that the user wants to see.
     pub(crate) revealed: BTreeSet<String>,
+    /// The containers that the user wants to know more about.
+    pub(crate) expanded: BTreeSet<String>,
     /// Only pods have this.
     pub(crate) usage: WatchedList<PodUsage>,
     page: Page,
@@ -148,9 +152,17 @@ impl<T: Send + Sync + 'static, About> Related<T, About> {
 
 /// The user clicked on a link to another resource.
 pub struct Follow {
-    pub to: ResourceRef,
+    pub to: About,
+    pub target: Target,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// In place of these details, with a way back.
+    Here,
+    Tab,
     /// Without showing it.
-    pub in_tab: bool,
+    BackgroundTab,
 }
 
 impl EventEmitter<Follow> for DetailsView {}
@@ -160,13 +172,14 @@ impl DetailsView {
         backend: &Rc<Backend>,
         cluster: &Cluster,
         kinds: &Entity<Kinds>,
-        about: ResourceRef,
+        about: About,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (watching, measuring) = if about.kind == ResourceKind::pod() {
-            let pods = backend.watch_pod(cluster, &about.namespace, &about.name);
-            let mut usage = backend.watch_pod_usage(cluster, &about.namespace, &about.name);
+        let resource = &about.resource;
+        let (watching, measuring) = if resource.kind == ResourceKind::pod() {
+            let pods = backend.watch_pod(cluster, &resource.namespace, &resource.name);
+            let mut usage = backend.watch_pod_usage(cluster, &resource.namespace, &resource.name);
             let measuring = cx.spawn(async move |this, cx| {
                 while let Some(list) = usage.next().await {
                     let update = this.update(cx, |this: &mut Self, cx| {
@@ -180,7 +193,7 @@ impl DetailsView {
             });
             (follow(pods, Details::Pod, window, cx), Some(measuring))
         } else {
-            let others = backend.watch_resource(cluster, &about);
+            let others = backend.watch_resource(cluster, resource);
             (follow(others, Details::Other, window, cx), None)
         };
         Self {
@@ -196,6 +209,7 @@ impl DetailsView {
             jobs: None,
             services: None,
             revealed: BTreeSet::new(),
+            expanded: BTreeSet::new(),
             usage: WatchedList {
                 items: Vec::new(),
                 state: WatchState::Loading,
@@ -242,7 +256,7 @@ impl DetailsView {
             }
             if let Details::Other(other) = &details {
                 self.watch_pods(other.pods.as_ref(), cx);
-                if self.about.kind.key() == "cronjobs.batch" {
+                if self.about.resource.kind.key() == "cronjobs.batch" {
                     self.watch_jobs(&other.uid, cx);
                 }
                 if matches!(other.content, Some(Content::Ingress(_))) {
@@ -254,7 +268,7 @@ impl DetailsView {
         cx.notify();
     }
 
-    pub fn about(&self) -> &ResourceRef {
+    pub fn about(&self) -> &About {
         &self.about
     }
 
@@ -268,7 +282,13 @@ impl DetailsView {
 
     pub fn needs_attention(&self) -> bool {
         let needs_attention = match &self.details {
-            Some(Details::Pod(pod)) => pod.row.needs_attention(SystemTime::now()),
+            Some(Details::Pod(pod)) => match &self.about.container {
+                Some(name) => {
+                    let container = pod.container(name);
+                    container.is_some_and(|it| it.status().0 == Health::NeedsAttention)
+                }
+                None => pod.row.needs_attention(SystemTime::now()),
+            },
             Some(Details::Other(other)) => {
                 other.row.health(SystemTime::now()) == Some(Health::NeedsAttention)
             }
@@ -307,7 +327,13 @@ impl DetailsView {
     fn show_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page == Page::Logs && self.logs.is_none() {
             let logs = cx.new(|cx| {
-                let mut logs = LogView::new(&self.backend, &self.cluster, window, cx);
+                let mut logs = LogView::new(
+                    &self.backend,
+                    &self.cluster,
+                    self.about.container.clone(),
+                    window,
+                    cx,
+                );
                 if let Some(Details::Pod(pod)) = &self.details {
                     logs.set_pod(pod, window, cx);
                 }
@@ -316,10 +342,15 @@ impl DetailsView {
             self.logs = Some(logs);
         }
         if self.page == Page::Yaml && self.yaml.is_none() {
-            self.yaml =
-                Some(cx.new(|cx| {
-                    YamlView::new(&self.backend, &self.cluster, &self.about, window, cx)
-                }));
+            self.yaml = Some(cx.new(|cx| {
+                YamlView::new(
+                    &self.backend,
+                    &self.cluster,
+                    &self.about.resource,
+                    window,
+                    cx,
+                )
+            }));
         }
         // What had the focus may be gone, and then shortcuts stop working. The
         // focus also decides what the shortcut to search is about.
@@ -328,7 +359,7 @@ impl DetailsView {
     }
 
     fn page_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let (page, all) = (self.page, Page::all(&self.about.kind));
+        let (page, all) = (self.page, Page::all(&self.about));
         TabBar::new("pages")
             .underline()
             .flex_shrink_0()
@@ -354,8 +385,13 @@ impl DetailsView {
         }
         // Someone may have put other values in it.
         self.revealed.clear();
-        let watch = self.backend.watch_events(&self.cluster, &self.about, uid);
+        let watch = self
+            .backend
+            .watch_events(&self.cluster, &self.about.resource, uid);
         let change = |this: &mut Self, mut list: WatchedList<PodEvent>| {
+            if this.about.container.is_some() {
+                list.items.retain(|it| it.container == this.about.container);
+            }
             list.items = newest_first(list.items);
             if let Some(events) = &mut this.events {
                 events.list = list;
@@ -383,7 +419,7 @@ impl DetailsView {
         if self.jobs.as_ref().is_some_and(|it| it.about == uid) {
             return;
         }
-        let namespace = Some(&*self.about.namespace);
+        let namespace = Some(&*self.about.resource.namespace);
         let watch = self
             .backend
             .watch_resources(&self.cluster, &ResourceKind::job(), namespace);
@@ -402,7 +438,7 @@ impl DetailsView {
             return;
         }
         let kind = ResourceKind::service();
-        let namespace = Some(&*self.about.namespace);
+        let namespace = Some(&*self.about.resource.namespace);
         let watch = self
             .backend
             .watch_resources(&self.cluster, &kind, namespace);
@@ -429,7 +465,7 @@ impl DetailsView {
     /// Says when the details can't be trusted.
     fn notice(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let known = self.details.is_some();
-        let kind = self.about.kind.singular();
+        let kind = self.about.resource.kind.singular();
         let (title, message) = match &self.state {
             _ if self.is_deleted && known => (
                 format!("This {kind} was deleted"),
@@ -489,7 +525,12 @@ impl DetailsView {
                         let now = SystemTime::now();
                         let overview = div().v_flex().gap_5();
                         match details {
-                            Details::Pod(pod) => overview.child(self.pod_overview(pod, cx)),
+                            Details::Pod(pod) => match self.container(pod) {
+                                Some(container) => {
+                                    overview.child(self.container_overview(pod, container, now, cx))
+                                }
+                                None => overview.child(self.pod_overview(pod, cx)),
+                            },
                             Details::Other(other) => {
                                 overview.child(self.resource_overview(other, now, cx))
                             }
@@ -497,6 +538,11 @@ impl DetailsView {
                         .children(self.events_section(now, cx))
                     })),
             )
+    }
+
+    /// The one that this is about.
+    fn container<'a>(&self, pod: &'a PodDetails) -> Option<&'a Container> {
+        pod.container(self.about.container.as_ref()?)
     }
 
     fn events_section(&self, now: SystemTime, cx: &App) -> Option<impl IntoElement + use<>> {

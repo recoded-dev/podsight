@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, Role, SharedString, Styled, Subscription, Window,
+    ParentElement, Render, Role, Styled, Subscription, Window,
     base::TestSupportExt,
     component::{
         ActiveTheme, Disableable, IconName, Sizable, StyledExt,
@@ -14,10 +14,11 @@ use gpui_kit::{
     prelude::*,
     rems,
 };
-use podsight_core::{Backend, Cluster, ResourceKind, ResourceRef, WatchState};
+use podsight_core::{Backend, Cluster, WatchState};
 
 use crate::{
-    details_view::{DetailsView, Follow, Page},
+    about::About,
+    details_view::{DetailsView, Follow, Page, Target},
     kinds::Kinds,
 };
 
@@ -45,7 +46,7 @@ pub struct DetailsPane {
 }
 
 struct Step {
-    about: ResourceRef,
+    about: About,
     /// The page to open when it is loaded again.
     page: Page,
     loaded: Option<Loaded>,
@@ -71,8 +72,11 @@ pub enum PaneEvent {
     Close,
     /// Give it the whole page.
     OpenInTab,
-    /// Open a tab with something else, without showing it.
-    OpenInBackground(ResourceRef),
+    /// Open a tab with something else, and maybe show it.
+    OpenTab {
+        about: About,
+        is_shown: bool,
+    },
 }
 
 impl EventEmitter<PaneEvent> for DetailsPane {}
@@ -82,7 +86,7 @@ impl DetailsPane {
         backend: &Rc<Backend>,
         cluster: &Cluster,
         kinds: &Entity<Kinds>,
-        about: ResourceRef,
+        about: About,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -103,7 +107,7 @@ impl DetailsPane {
         &self.current.view
     }
 
-    pub fn about<'a>(&self, cx: &'a App) -> &'a ResourceRef {
+    pub fn about<'a>(&self, cx: &'a App) -> &'a About {
         self.view().read(cx).about()
     }
 
@@ -151,7 +155,7 @@ impl DetailsPane {
         }
     }
 
-    fn follow(&mut self, about: ResourceRef, window: &mut Window, cx: &mut Context<Self>) {
+    fn follow(&mut self, about: About, window: &mut Window, cx: &mut Context<Self>) {
         if about == *self.about(cx) {
             return;
         }
@@ -233,15 +237,15 @@ impl DetailsPane {
                             .id("details-of")
                             .role(Role::Heading)
                             .test_support()
-                            .aria_label(about.name.clone())
+                            .aria_label(about.name().to_owned())
                             .font_semibold()
-                            .child(Label::new(about.name.clone()).selectable(true)),
+                            .child(Label::new(about.name().to_owned()).selectable(true)),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child(what_and_where(about)),
+                            .child(about.what_and_where()),
                     ),
             )
             .when(!self.is_tab, |header| {
@@ -270,7 +274,7 @@ impl DetailsPane {
         let hidden = self.behind.len().saturating_sub(SHOWN);
         let earlier = (hidden > 0).then(|| (hidden - 1, "…".to_owned()));
         let shown = self.behind.iter().enumerate().skip(hidden);
-        let shown = shown.map(|(place, step)| (place, kind_and_name(&step.about)));
+        let shown = shown.map(|(place, step)| (place, step.about.kind_and_name()));
         let links = earlier.into_iter().chain(shown).map(|(place, name)| {
             let item =
                 BreadcrumbItem::new(name).on_click(cx.listener(move |this, _, window, cx| {
@@ -278,8 +282,8 @@ impl DetailsPane {
                 }));
             item.max_w(rems(14.)).truncate()
         });
-        let here = kind_and_name(self.about(cx));
-        let steps = self.behind.iter().map(|step| kind_and_name(&step.about));
+        let here = self.about(cx).kind_and_name();
+        let steps = self.behind.iter().map(|step| step.about.kind_and_name());
         let label: Vec<_> = steps.chain([here.clone()]).collect();
         let here = BreadcrumbItem::new(here).max_w(rems(14.)).truncate();
         Some(
@@ -300,7 +304,7 @@ fn load(
     backend: &Rc<Backend>,
     cluster: &Cluster,
     kinds: &Entity<Kinds>,
-    about: ResourceRef,
+    about: About,
     window: &mut Window,
     cx: &mut Context<DetailsPane>,
 ) -> Loaded {
@@ -308,10 +312,13 @@ fn load(
     Loaded {
         _subscriptions: [
             cx.subscribe_in(&view, window, |this, _, event: &Follow, window, cx| {
-                if event.in_tab {
-                    cx.emit(PaneEvent::OpenInBackground(event.to.clone()));
-                } else {
-                    this.follow(event.to.clone(), window, cx);
+                let about = event.to.clone();
+                match event.target {
+                    Target::Here => this.follow(about, window, cx),
+                    Target::Tab | Target::BackgroundTab => cx.emit(PaneEvent::OpenTab {
+                        about,
+                        is_shown: event.target == Target::Tab,
+                    }),
                 }
             }),
             // A tab shows whether something needs attention.
@@ -328,25 +335,6 @@ fn icon_button(id: &'static str, icon: IconName, name: &'static str) -> Button {
         .icon(icon)
         .accessibility_label(name)
         .tooltip(name)
-}
-
-/// A Deployment and its Service often have the same name.
-fn kind_and_name(about: &ResourceRef) -> String {
-    if about.kind == ResourceKind::pod() {
-        about.name.clone()
-    } else {
-        format!("{} {}", about.kind.name, about.name)
-    }
-}
-
-/// For under the name: `Pod in namespace shop`.
-pub fn what_and_where(about: &ResourceRef) -> SharedString {
-    let kind = &about.kind.name;
-    if about.kind.is_namespaced {
-        format!("{kind} in namespace {}", about.namespace).into()
-    } else {
-        kind.clone().into()
-    }
 }
 
 impl Focusable for DetailsPane {
