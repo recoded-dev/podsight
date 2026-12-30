@@ -1,7 +1,7 @@
 //! Links from the details of one resource to another.
 
 use gpui_kit::{
-    ClickEvent, Context, Div, IntoElement, ParentElement, SharedString, Styled,
+    App, ClickEvent, Context, Div, IntoElement, ParentElement, SharedString, Styled,
     base::TestSupportExt,
     component::{
         Sizable, StyledExt,
@@ -21,30 +21,39 @@ use crate::{
 /// Shows other details in the same place, or in a new tab with ⌘ or Ctrl.
 pub fn link(label: impl Into<SharedString>, to: ResourceRef, cx: &Context<DetailsView>) -> Button {
     let id = format!("link-{}-{}", to.kind.name, to.name);
-    let label = label.into();
-    Button::new(SharedString::from(id))
+    let button = link_button(id.into(), label.into()).large();
+    button.on_click(cx.listener(move |_, click, _, cx| {
+        if let Some(follow) = followed(click, &to, cx) {
+            cx.emit(follow);
+        }
+    }))
+}
+
+/// Needs a size and something to do.
+pub fn link_button(id: SharedString, label: SharedString) -> Button {
+    Button::new(id)
         .link()
         // Looks like the text around it.
-        .large()
         .line_height(LINE_HEIGHT)
         .min_w_0()
         .max_w_full()
         .flex_shrink(1.)
         .accessibility_label(label.clone())
         .child(div().min_w_0().truncate().child(label))
-        .on_click(cx.listener(move |_, click: &ClickEvent, _, cx| {
-            // The second click of a double-click would hit whatever is now in
-            // the same place.
-            if click.click_count() < 2 {
-                let target = if click.modifiers().secondary(cx) {
-                    Target::BackgroundTab
-                } else {
-                    Target::Here
-                };
-                let to = to.clone().into();
-                cx.emit(Follow { to, target });
-            }
-        }))
+}
+
+/// Where a click on a link goes.
+pub fn followed(click: &ClickEvent, to: &ResourceRef, cx: &App) -> Option<Follow> {
+    // The second click of a double-click would hit whatever is now in the same
+    // place.
+    (click.click_count() < 2).then(|| Follow {
+        to: to.clone().into(),
+        target: if click.modifiers().secondary(cx) {
+            Target::BackgroundTab
+        } else {
+            Target::Here
+        },
+    })
 }
 
 impl DetailsView {

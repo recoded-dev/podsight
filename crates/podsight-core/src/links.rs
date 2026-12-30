@@ -35,6 +35,10 @@ impl Link {
         Self::new("v1", "Node", "", name)
     }
 
+    pub fn namespace(name: &str) -> Self {
+        Self::new("v1", "Namespace", "", name)
+    }
+
     /// `kinds` are all that the cluster has.
     pub fn find(&self, kinds: &[ResourceKind]) -> Option<ResourceRef> {
         let mut kinds = kinds.iter();

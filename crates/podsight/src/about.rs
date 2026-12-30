@@ -67,7 +67,7 @@ impl About {
             name,
         } = &self.resource;
         if self.container.is_some() {
-            format!("Container of pod {name} in namespace {namespace}").into()
+            format!("Container in pod {name} in namespace {namespace}").into()
         } else if kind.is_namespaced {
             format!("{} in namespace {namespace}", kind.name).into()
         } else {

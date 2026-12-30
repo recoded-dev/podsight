@@ -131,6 +131,48 @@ async fn the_way_back_moves_along_to_a_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn the_header_leads_to_the_pod_and_the_namespace(cx: &mut TestAppContext) {
+    let server = start();
+    server.add_kind(
+        "v1",
+        "namespaces",
+        "Namespace",
+        false,
+        &[("Name", "string")],
+    );
+    server.put("namespaces", "", "shop", r#""shop""#);
+    let window = open_pod(cx, &server).await;
+    follow(cx, window, "in-namespace", "shop");
+    assert_eq!(label(cx, window, "path"), format!("{POD} → Namespace shop"));
+    assert_eq!(label(cx, window, "what-and-where"), "Namespace");
+    click(cx, window, "go-back");
+
+    // The same for a container, which opens in a tab.
+    click(cx, window, "open-app");
+    assert_eq!(
+        label(cx, window, "what-and-where"),
+        format!("Container in pod {POD} in namespace shop")
+    );
+    with_window(cx, window, |window, cx| {
+        let modifiers = Modifiers::secondary_key(cx);
+        window.click_with_modifiers("in-namespace", modifiers, cx);
+    });
+    wait_for_label(cx, window, "tab-shop", "shop, Namespace");
+    assert_eq!(label(cx, window, "details-of"), "app");
+    follow(cx, window, "in-pod", POD);
+}
+
+#[gpui_kit::test]
+async fn a_namespace_that_leads_nowhere_is_only_text(cx: &mut TestAppContext) {
+    let server = start();
+    let window = open_pod(cx, &server).await;
+    // By now, the cluster has said which kinds it has.
+    wait_for_label(cx, window, "link-Node-worker", "worker");
+    assert_eq!(label(cx, window, "what-and-where"), "Pod in namespace shop");
+    assert_eq!(label(cx, window, "in-namespace"), "");
+}
+
+#[gpui_kit::test]
 async fn a_link_can_open_in_the_background(cx: &mut TestAppContext) {
     let server = start();
     let window = open_pod(cx, &server).await;

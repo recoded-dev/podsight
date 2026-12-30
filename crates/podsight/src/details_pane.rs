@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, Role, Styled, Subscription, Window,
+    ParentElement, Render, Role, SharedString, Styled, Subscription, Window,
     base::TestSupportExt,
     component::{
         ActiveTheme, Disableable, IconName, Sizable, StyledExt,
@@ -15,13 +15,14 @@ use gpui_kit::{
     prelude::*,
     rems,
 };
-use podsight_core::{Backend, Cluster, ResourceRef, WatchState};
+use podsight_core::{Backend, Cluster, Link, ResourceRef, WatchState};
 
 use crate::{
     about::About,
     actions::Actions,
     details_view::{DetailsView, Follow, Page, Target},
     kinds::Kinds,
+    link::{followed, link_button},
     yaml_view::WantsEdit,
 };
 
@@ -182,6 +183,17 @@ impl DetailsPane {
         }
     }
 
+    fn follow_link(&mut self, link: &Follow, window: &mut Window, cx: &mut Context<Self>) {
+        let about = link.to.clone();
+        match link.target {
+            Target::Here => self.follow(about, window, cx),
+            Target::Tab | Target::BackgroundTab => cx.emit(PaneEvent::OpenTab {
+                about,
+                is_shown: link.target == Target::Tab,
+            }),
+        }
+    }
+
     fn follow(&mut self, about: About, window: &mut Window, cx: &mut Context<Self>) {
         if about == *self.about(cx) {
             return;
@@ -277,12 +289,7 @@ impl DetailsPane {
                             .font_semibold()
                             .child(Label::new(about.name().to_owned()).selectable(true)),
                     )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(about.what_and_where()),
-                    ),
+                    .child(self.what_and_where(cx)),
             )
             .children(self.actions_button(cx))
             .when(!self.is_tab, |header| {
@@ -301,6 +308,61 @@ impl DetailsPane {
                         ),
                 )
             })
+    }
+
+    /// What it is and where, with links to that.
+    fn what_and_where(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let about = self.about(cx);
+        let ResourceRef {
+            kind,
+            namespace,
+            name,
+        } = &about.resource;
+        let place = |title: &str, name: &str, to: Option<ResourceRef>| {
+            let name = SharedString::from(name.to_owned());
+            let id = format!("in-{title}");
+            div()
+                .h_flex()
+                .min_w_0()
+                .gap_1()
+                .child(div().flex_shrink_0().child(format!("in {title}")))
+                .child(match to {
+                    Some(to) => link_button(id.into(), name)
+                        .small()
+                        .on_click(cx.listener(move |this, click, window, cx| {
+                            if let Some(follow) = followed(click, &to, cx) {
+                                this.follow_link(&follow, window, cx);
+                            }
+                        }))
+                        .into_any_element(),
+                    None => name.into_any_element(),
+                })
+        };
+        let is_container = about.container.is_some();
+        let what = if is_container {
+            "Container".to_owned()
+        } else {
+            kind.name.clone()
+        };
+        let pod = is_container.then(|| place("pod", name, Some(about.resource.clone())));
+        let namespace = kind.is_namespaced.then(|| {
+            let to = self.kinds.read(cx).find(&Link::namespace(namespace));
+            place("namespace", namespace, to)
+        });
+        div()
+            .id("what-and-where")
+            .role(Role::Group)
+            .test_support()
+            .aria_label(about.what_and_where())
+            .h_flex()
+            // Long names go to the next line.
+            .flex_wrap()
+            .gap_x_1()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(what)
+            .children(pod)
+            .children(namespace)
     }
 
     fn actions_button(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -372,15 +434,8 @@ fn load(
     let view = cx.new(|cx| DetailsView::new(backend, cluster, kinds, about, window, cx));
     Loaded {
         _subscriptions: [
-            cx.subscribe_in(&view, window, |this, _, event: &Follow, window, cx| {
-                let about = event.to.clone();
-                match event.target {
-                    Target::Here => this.follow(about, window, cx),
-                    Target::Tab | Target::BackgroundTab => cx.emit(PaneEvent::OpenTab {
-                        about,
-                        is_shown: event.target == Target::Tab,
-                    }),
-                }
+            cx.subscribe_in(&view, window, |this, _, link: &Follow, window, cx| {
+                this.follow_link(link, window, cx);
             }),
             cx.subscribe_in(&view, window, |this, _, _: &WantsEdit, window, cx| {
                 this.edit(window, cx);
