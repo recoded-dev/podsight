@@ -4,7 +4,7 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::{AnyWindowHandle, TestAppContext, test::TestWindowExt};
+use gpui_kit::{AnyWindowHandle, ClipboardItem, TestAppContext, test::TestWindowExt};
 use support::{
     click, click_label,
     fake_cluster::{APP, FakeCluster, RUNNING},
@@ -407,4 +407,175 @@ async fn warns_when_something_else_chooses_the_number(cx: &mut TestAppContext) {
     cx.run_until_parked();
     choose(cx, window, "Scale…");
     assert_eq!(label(cx, window, ("change-warning", 0_usize)), "");
+}
+
+/// Changes the text in the editor, the way a user could with find and replace.
+fn replace(cx: &mut TestAppContext, window: AnyWindowHandle, from: &str, to: &str) {
+    click(cx, window, "yaml-editor");
+    press(cx, window, &["secondary-a", "secondary-c"]);
+    let copied = cx.read_from_clipboard().and_then(|copied| copied.text());
+    let text = copied.expect("the YAML");
+    assert!(text.contains(from), "{from} is missing in {text}");
+    cx.write_to_clipboard(ClipboardItem::new_string(text.replace(from, to)));
+    press(cx, window, &["secondary-v"]);
+}
+
+/// Opens the YAML of `web` in a tab, to edit it.
+async fn start_editing(cx: &mut TestAppContext, server: &FakeCluster) -> AnyWindowHandle {
+    let window = open_row_menu(cx, server, "kind-dev").await;
+    click_item(cx, window, "Edit YAML");
+    wait_for_label(cx, window, "yaml-review", "Review changes");
+    assert!(label(cx, window, "tab-web").starts_with("web, Deployment"));
+    window
+}
+
+/// Lets the cluster try it out, and waits for the question.
+fn review(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    press(cx, window, &["secondary-s"]);
+    wait_for_label(cx, window, "change-diff", "---");
+    wait_until_ready(cx, window);
+}
+
+#[gpui_kit::test]
+async fn an_edit_is_only_made_after_a_yes(cx: &mut TestAppContext) {
+    let server = start();
+    let window = start_editing(cx, &server).await;
+    replace(cx, window, "replicas: 3", "replicas: 4");
+    review(cx, window);
+    let diff = label(cx, window, "change-diff");
+    assert!(
+        diff.contains("\n-  replicas: 3\n+  replicas: 4\n"),
+        "{diff}"
+    );
+    assert_eq!(label(cx, window, "change-context"), "kind-dev");
+    assert_eq!(label(cx, window, "change-namespace"), "shop");
+    close_with(cx, window, "cancel");
+    assert!(server.written().is_empty());
+
+    // What the user typed is still there.
+    review(cx, window);
+    click(cx, window, "ok");
+    wait_until_closed(cx, window);
+    let written = server.written();
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert_eq!(written[0].method, "PUT");
+    assert!(written[0].body.contains(r#""replicas":4"#), "{written:?}");
+
+    // Back to the YAML of the cluster, which has it now.
+    wait_for_label(cx, window, "yaml-edit", "Edit");
+    let start = Instant::now();
+    loop {
+        click(cx, window, "yaml");
+        press(cx, window, &["secondary-a", "secondary-c"]);
+        let copied = cx.read_from_clipboard().and_then(|copied| copied.text());
+        if copied.is_some_and(|text| text.contains("replicas: 4")) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20));
+        // Without a selection, it follows the cluster again.
+        press(cx, window, &["left"]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[gpui_kit::test]
+async fn an_edit_starts_over_when_someone_else_was_first(cx: &mut TestAppContext) {
+    let server = start();
+    let window = start_editing(cx, &server).await;
+    replace(cx, window, "replicas: 3", "replicas: 4");
+    review(cx, window);
+    let spec = r#""spec":{"paused":true,"replicas":3}"#;
+    server.put_object("deployments", "shop", "web", r#""web""#, "", spec);
+    click(cx, window, "ok");
+    wait_for_label(cx, window, "change-problem", "Someone else changed it");
+    assert!(server.written().is_empty());
+    wait_for_label(cx, window, "change-explanation", "Someone else changed it");
+    let diff = label(cx, window, "change-diff");
+    assert!(
+        diff.contains("\n   paused: true\n-  replicas: 3\n"),
+        "{diff}"
+    );
+
+    click(cx, window, "ok");
+    wait_until_closed(cx, window);
+    let written = server.written();
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert!(written[0].body.contains(r#""paused":true"#), "{written:?}");
+}
+
+#[gpui_kit::test]
+async fn says_what_is_wrong_with_an_edit(cx: &mut TestAppContext) {
+    let server = start();
+    let window = start_editing(cx, &server).await;
+    replace(cx, window, "replicas: 3", "replicas: [3");
+    press(cx, window, &["secondary-s"]);
+    let problem = label(cx, window, "yaml-problem");
+    assert!(problem.starts_with("This is not valid YAML"), "{problem}");
+
+    replace(cx, window, "replicas: [3", "replica: 3");
+    server.refuse_next(
+        "400 Bad Request",
+        r#"strict decoding error: unknown field "spec.replica""#,
+    );
+    press(cx, window, &["secondary-s"]);
+    let expected = r#"Kubernetes refused it: strict decoding error: unknown field "spec.replica"."#;
+    wait_for_label(cx, window, "yaml-problem", expected);
+    assert!(!has_dialog(cx, window));
+    assert!(server.written().is_empty());
+}
+
+#[gpui_kit::test]
+async fn an_edit_is_not_thrown_away_by_accident(cx: &mut TestAppContext) {
+    let server = start();
+    let window = start_editing(cx, &server).await;
+    // Without changes, there is nothing to ask.
+    click(cx, window, "yaml-cancel");
+    wait_for_label(cx, window, "yaml-edit", "Edit");
+    click(cx, window, "yaml-edit");
+    wait_for_label(cx, window, "yaml-review", "Review changes");
+    replace(cx, window, "replicas: 3", "replicas: 4");
+
+    for leave in ["yaml-cancel", "switch-cluster"] {
+        click(cx, window, leave);
+        close_with(cx, window, "cancel");
+        assert_ne!(label(cx, window, "yaml-review"), "", "{leave}");
+    }
+    for keys in ["secondary-w", "secondary-q"] {
+        press(cx, window, &[keys]);
+        close_with(cx, window, "cancel");
+    }
+    assert!(label(cx, window, "tab-web").starts_with("web, Deployment"));
+
+    // Going to the list and back keeps it.
+    click(cx, window, "tab-list");
+    click(cx, window, "tab-web");
+    press(cx, window, &["secondary-w"]);
+    close_with(cx, window, "ok");
+    assert_eq!(label(cx, window, "tab-web"), "");
+    assert!(server.written().is_empty());
+    // The shortcuts still work.
+    press(cx, window, &["secondary-t"]);
+    assert_eq!(label(cx, window, "cluster"), "");
+}
+
+#[gpui_kit::test]
+async fn hidden_values_can_be_filled_in_while_editing(cx: &mut TestAppContext) {
+    let server = start();
+    let spec = r#""spec":{"replicas":3,"env":[{"name":"PASSWORD","value":"hunter2"}]}"#;
+    server.put_object("deployments", "shop", "web", r#""web""#, "", spec);
+    let window = start_editing(cx, &server).await;
+    replace(cx, window, "name: PASSWORD", "name: SECRET");
+    press(cx, window, &["secondary-s"]);
+    let problem = label(cx, window, "yaml-problem");
+    assert!(problem.contains("belongs to SECRET"), "{problem}");
+
+    replace(cx, window, "name: SECRET", "name: PASSWORD");
+    replace(cx, window, "replicas: 3", "replicas: 4");
+    click(cx, window, "yaml-values");
+    assert_eq!(label(cx, window, "yaml-values"), "");
+    replace(cx, window, "value: hunter2", "value: swordfish");
+    review(cx, window);
+    let diff = label(cx, window, "change-diff");
+    assert!(diff.contains("+    value: swordfish"), "{diff}");
+    assert!(diff.contains("+  replicas: 4"), "{diff}");
 }

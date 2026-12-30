@@ -20,8 +20,14 @@ use podsight_core::{
 };
 
 use crate::{
-    about::About, event_row::event_row, kinds::Kinds, log_view::LogView, overview::section,
-    text::LINE_HEIGHT, yaml_view::YamlView,
+    about::About,
+    actions::Actions,
+    event_row::event_row,
+    kinds::Kinds,
+    log_view::LogView,
+    overview::section,
+    text::LINE_HEIGHT,
+    yaml_view::{WantsEdit, YamlView},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,12 +87,17 @@ pub struct DetailsView {
     page: Page,
     /// Loaded when the user first opens them. They stay current after that.
     pub(crate) logs: Option<Entity<LogView>>,
-    yaml: Option<Entity<YamlView>>,
+    yaml: Option<Yaml>,
     scroll: ScrollHandle,
     focus: FocusHandle,
     _watching: Task<()>,
     _measuring: Option<Task<()>>,
     _kinds_changed: Subscription,
+}
+
+struct Yaml {
+    view: Entity<YamlView>,
+    _subscriptions: [Subscription; 2],
 }
 
 enum Details {
@@ -166,6 +177,7 @@ pub enum Target {
 }
 
 impl EventEmitter<Follow> for DetailsView {}
+impl EventEmitter<WantsEdit> for DetailsView {}
 
 impl DetailsView {
     pub fn new(
@@ -305,11 +317,31 @@ impl DetailsView {
         }
     }
 
+    /// Opens the YAML and lets the user change it.
+    pub fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(Page::Yaml, window, cx);
+        if let Some(yaml) = &self.yaml {
+            yaml.view.update(cx, |view, cx| view.edit(window, cx));
+        }
+    }
+
+    /// Whether the user can type in the page on screen.
+    pub fn is_editing(&self, cx: &App) -> bool {
+        let yaml = self.yaml.as_ref().filter(|_| self.page == Page::Yaml);
+        yaml.is_some_and(|yaml| yaml.view.read(cx).is_editing())
+    }
+
+    /// Whether something gets lost when this goes away.
+    pub fn has_changes(&self, cx: &App) -> bool {
+        let yaml = self.yaml.as_ref();
+        yaml.is_some_and(|yaml| yaml.view.read(cx).has_changes())
+    }
+
     /// Starts to search in the page on screen. Returns whether that is possible.
     pub fn search(&mut self, cx: &mut Context<Self>) -> bool {
         match (self.page, &self.logs, &self.yaml) {
             (Page::Logs, Some(logs), _) => logs.update(cx, LogView::search),
-            (Page::Yaml, _, Some(yaml)) => yaml.update(cx, YamlView::search),
+            (Page::Yaml, _, Some(yaml)) => yaml.view.update(cx, YamlView::search),
             _ => return false,
         }
         true
@@ -342,15 +374,17 @@ impl DetailsView {
             self.logs = Some(logs);
         }
         if self.page == Page::Yaml && self.yaml.is_none() {
-            self.yaml = Some(cx.new(|cx| {
-                YamlView::new(
-                    &self.backend,
-                    &self.cluster,
-                    &self.about.resource,
-                    window,
-                    cx,
-                )
-            }));
+            let (backend, cluster) = (self.backend.clone(), self.cluster.clone());
+            let actions = Actions::new(backend, cluster, self.kinds.clone());
+            let view = cx.new(|cx| YamlView::new(actions, &self.about.resource, window, cx));
+            self.yaml = Some(Yaml {
+                _subscriptions: [
+                    cx.subscribe(&view, |_, _, _: &WantsEdit, cx| cx.emit(WantsEdit)),
+                    // The arrows depend on whether there are changes.
+                    cx.observe(&view, |_, _, cx| cx.notify()),
+                ],
+                view,
+            });
         }
         // What had the focus may be gone, and then shortcuts stop working. The
         // focus also decides what the shortcut to search is about.
@@ -604,7 +638,7 @@ impl Render for DetailsView {
         let page = match self.page {
             Page::Overview => None,
             Page::Logs => self.logs.clone().map(AnyView::from),
-            Page::Yaml => self.yaml.clone().map(AnyView::from),
+            Page::Yaml => self.yaml.as_ref().map(|it| it.view.clone().into()),
         };
         let page = match page {
             Some(page) => div()

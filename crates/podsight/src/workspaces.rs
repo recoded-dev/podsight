@@ -6,6 +6,7 @@ use gpui_kit::{
     base::TestSupportExt,
     component::{
         ActiveTheme, Icon, IconName, Placement, Selectable, Sizable, StyledExt, Theme, TitleBar,
+        WindowExt,
         badge::Badge,
         button::{Button, ButtonVariants},
         menu::{ContextMenuExt, PopupMenuItem},
@@ -17,7 +18,8 @@ use gpui_kit::{
 use podsight_core::{Backend, Contexts, Result};
 
 use crate::{
-    menu::{bind, bind_in},
+    confirm::discard_edits,
+    menu::{Quit, bind, bind_in},
     palette::{Choice, Chosen, OpenPalette, Palette, Place},
     workspace::Workspace,
 };
@@ -87,6 +89,11 @@ impl Workspaces {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| this.may_quit(window, cx))
+                .unwrap_or(true)
+        });
         // gpui-kit starts light, whatever the system looks like.
         Theme::sync_system_appearance(Some(window), cx);
         let mut this = Self {
@@ -108,6 +115,22 @@ impl Workspaces {
         };
         this.add(window, cx);
         this
+    }
+
+    /// Asks first if something would get lost. After a yes, it quits.
+    fn may_quit(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let workspaces = self.open.iter();
+        let unsent: Vec<_> = workspaces
+            .flat_map(|workspace| workspace.view.read(cx).unsent(cx))
+            .collect();
+        if unsent.is_empty() {
+            return true;
+        }
+        // It can be this question.
+        if !window.has_active_dialog(cx) {
+            discard_edits(&unsent, |_, cx| cx.quit(), window, cx);
+        }
+        false
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -139,7 +162,23 @@ impl Workspaces {
         cx.notify();
     }
 
+    /// Asks first if something would get lost.
     fn close(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = self.open.iter().find(|workspace| workspace.id == id);
+        let unsent = workspace.map(|workspace| workspace.view.read(cx).unsent(cx));
+        let unsent = unsent.unwrap_or_default();
+        if unsent.is_empty() {
+            self.remove(id, window, cx);
+            return;
+        }
+        let this = cx.weak_entity();
+        let close = move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.remove(id, window, cx)).ok();
+        };
+        discard_edits(&unsent, close, window, cx);
+    }
+
+    fn remove(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(place) = self.open.iter().position(|workspace| workspace.id == id) else {
             return;
         };
@@ -366,6 +405,11 @@ impl Render for Workspaces {
                 let (id, view) = (current.id, current.view.clone());
                 if !view.update(cx, |view, cx| view.close_tab(window, cx)) {
                     this.close(id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Quit, window, cx| {
+                if this.may_quit(window, cx) {
+                    cx.quit();
                 }
             }))
             .on_action(cx.listener(|this, ShowWorkspace(place), window, cx| {

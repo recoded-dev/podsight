@@ -8,7 +8,7 @@ A native Kubernetes desktop client that explains what is going on in your cluste
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 > [!WARNING]
-> Early development. Today it shows the pods of a cluster, with their logs, YAML and what is wrong with them. It can't change anything in a cluster yet. The [roadmap](docs/ROADMAP.md) shows what comes next.
+> Early development. Today it shows everything in a cluster, with logs, YAML and what is wrong. It can restart, scale, edit and delete, and asks before each change. The [roadmap](docs/ROADMAP.md) shows what comes next.
 
 ## Goals
 

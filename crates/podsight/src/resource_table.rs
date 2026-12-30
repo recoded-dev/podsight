@@ -233,6 +233,11 @@ pub struct Clicked {
 
 impl EventEmitter<Clicked> for TableState<ResourceTable> {}
 
+/// The user chose to edit an item in its menu.
+pub struct EditRow(pub ResourceRef);
+
+impl EventEmitter<EditRow> for TableState<ResourceTable> {}
+
 /// The rows and columns of a list.
 pub struct ResourceTable {
     /// For the menu of a row.
@@ -803,7 +808,15 @@ impl TableDelegate for ResourceTable {
         cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
         match (&self.actions, self.item(row)) {
-            (Some(actions), Some(item)) => actions.menu(&item.reference(&self.kind), menu, cx),
+            (Some(actions), Some(item)) => {
+                let about = item.reference(&self.kind);
+                let (table, edited) = (cx.weak_entity(), about.clone());
+                let edit = move |_: &mut Window, cx: &mut App| {
+                    let edit = EditRow(edited.clone());
+                    table.update(cx, |_, cx| cx.emit(edit)).ok();
+                };
+                actions.menu(&about, edit, menu, cx)
+            }
             _ => menu,
         }
     }

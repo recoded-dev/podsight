@@ -10,7 +10,7 @@ use similar::TextDiff;
 
 use crate::{
     Action, Change, Error, Manifest, Result, Subject,
-    change::{MANAGER, get, resources},
+    change::{MANAGER, can_restart, get, resources},
     manifest::{HIDDEN, LAST_APPLIED, leave_out_managers, mask, visit_hidden, write},
 };
 
@@ -205,7 +205,7 @@ impl Edit {
         })
     }
 
-    pub(crate) fn subject(&self) -> &Subject {
+    pub fn subject(&self) -> &Subject {
         &self.subject
     }
 
@@ -355,6 +355,13 @@ impl Review {
     /// Whether someone else changed it after the user started.
     pub fn has_other_changes(&self) -> bool {
         tidy(&self.edit.subject.original().object) != tidy(&self.now)
+    }
+
+    /// Whether Kubernetes would make new pods because of this.
+    pub fn replaces_pods(&self) -> bool {
+        let template = |object: &Value| object.pointer("/spec/template").cloned();
+        can_restart(&self.edit.subject.about().kind)
+            && template(&self.now) != template(&self.result)
     }
 
     /// The lines that would change, the way `diff -u` writes them. Without

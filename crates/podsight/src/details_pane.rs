@@ -15,13 +15,14 @@ use gpui_kit::{
     prelude::*,
     rems,
 };
-use podsight_core::{Backend, Cluster, WatchState};
+use podsight_core::{Backend, Cluster, ResourceRef, WatchState};
 
 use crate::{
     about::About,
     actions::Actions,
     details_view::{DetailsView, Follow, Page, Target},
     kinds::Kinds,
+    yaml_view::WantsEdit,
 };
 
 /// How many steps in each direction stay as they were. Every one of them keeps
@@ -57,7 +58,7 @@ struct Step {
 
 struct Loaded {
     view: Entity<DetailsView>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl Loaded {
@@ -75,6 +76,9 @@ pub enum PaneEvent {
     Close,
     /// Give it the whole page.
     OpenInTab,
+    /// Edit it in a tab. There is more room, and clicking on something else in
+    /// the list doesn't throw it away.
+    Edit(ResourceRef),
     /// Open a tab with something else, and maybe show it.
     OpenTab {
         about: About,
@@ -139,8 +143,24 @@ impl DetailsPane {
         }
     }
 
+    /// Whether something gets lost when this goes away.
+    pub fn has_changes(&self, cx: &App) -> bool {
+        self.view().read(cx).has_changes(cx)
+    }
+
+    /// Lets the user edit the resource, if this is a tab.
+    pub fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_tab {
+            self.view()
+                .clone()
+                .update(cx, |view, cx| view.edit(window, cx));
+        } else {
+            cx.emit(PaneEvent::Edit(self.about(cx).resource.clone()));
+        }
+    }
+
     fn go_back_to(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if place >= self.behind.len() {
+        if place >= self.behind.len() || self.has_changes(cx) {
             return;
         }
         let mut passed = self.behind.split_off(place);
@@ -152,6 +172,9 @@ impl DetailsPane {
     }
 
     pub fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_changes(cx) {
+            return;
+        }
         if let Some(step) = self.ahead.pop() {
             let left = self.replace(step, window, cx);
             self.behind.push(left);
@@ -161,6 +184,13 @@ impl DetailsPane {
 
     fn follow(&mut self, about: About, window: &mut Window, cx: &mut Context<Self>) {
         if about == *self.about(cx) {
+            return;
+        }
+        if self.has_changes(cx) {
+            cx.emit(PaneEvent::OpenTab {
+                about,
+                is_shown: true,
+            });
             return;
         }
         let step = Step {
@@ -204,6 +234,8 @@ impl DetailsPane {
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let about = self.about(cx);
+        // What the user is typing stays where it is.
+        let has_changes = self.has_changes(cx);
         div()
             .h_flex()
             .flex_shrink_0()
@@ -218,12 +250,12 @@ impl DetailsPane {
                     .self_start()
                     .child(
                         icon_button("go-back", IconName::ArrowLeft, "Back")
-                            .disabled(self.behind.is_empty())
+                            .disabled(self.behind.is_empty() || has_changes)
                             .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx))),
                     )
                     .child(
                         icon_button("go-forward", IconName::ArrowRight, "Forward")
-                            .disabled(self.ahead.is_empty())
+                            .disabled(self.ahead.is_empty() || has_changes)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.go_forward(window, cx)),
                             ),
@@ -280,11 +312,18 @@ impl DetailsPane {
         }
         let actions = self.actions.clone();
         let button = icon_button("actions", IconName::Ellipsis, "Actions");
+        let this = cx.weak_entity();
         Some(
             div()
                 .flex_shrink_0()
                 .self_start()
-                .child(button.dropdown_menu(move |menu, _, cx| actions.menu(&resource, menu, cx))),
+                .child(button.dropdown_menu(move |menu, _, cx| {
+                    let this = this.clone();
+                    let edit = move |window: &mut Window, cx: &mut App| {
+                        this.update(cx, |this, cx| this.edit(window, cx)).ok();
+                    };
+                    actions.menu(&resource, edit, menu, cx)
+                })),
         )
     }
 
@@ -343,6 +382,9 @@ fn load(
                     }),
                 }
             }),
+            cx.subscribe_in(&view, window, |this, _, _: &WantsEdit, window, cx| {
+                this.edit(window, cx);
+            }),
             // A tab shows whether something needs attention.
             cx.observe(&view, |_, _, cx| cx.notify()),
         ],
@@ -369,7 +411,11 @@ impl Render for DetailsPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("details")
-            .key_context("Details")
+            .key_context(if self.view().read(cx).is_editing(cx) {
+                "Details Editing"
+            } else {
+                "Details"
+            })
             .track_focus(&self.focus)
             .v_flex()
             .size_full()

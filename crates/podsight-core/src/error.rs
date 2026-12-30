@@ -57,7 +57,10 @@ pub enum Error {
     ReadOnly,
     #[error("it does not exist anymore")]
     Gone,
-    #[error("someone else changed it in the meantime")]
+    #[error(
+        "someone else changed it a moment ago, so nothing was done. Look at the lines \
+         again: they can be different now"
+    )]
     ChangedMeanwhile,
     #[error("this is not valid YAML{}", at_line(*.line))]
     InvalidYaml { line: Option<u64> },

@@ -261,6 +261,9 @@ fn actions(kind: &ResourceKind, can: &ApiCapabilities) -> Vec<Action> {
     if can.subresources.iter().any(can_scale) {
         actions.push(Action::Scale);
     }
+    if can.supports_operation(verbs::GET) && can.supports_operation(verbs::UPDATE) {
+        actions.push(Action::Edit);
+    }
     if can.supports_operation(verbs::DELETE) {
         actions.push(Action::Delete);
     }

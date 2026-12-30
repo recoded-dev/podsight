@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use gpui_kit::{App, component::Theme};
+use gpui_kit::{App, component::Theme, rgb};
 
 /// Makes the dark theme dark gray. gpui-kit's own is almost black, which is
 /// harsh next to other apps.
@@ -72,6 +72,11 @@ pub fn init(cx: &mut App) {
             for place in places {
                 *place = Some(color.into());
             }
+        }
+        // Text that can be edited has its own colours, next to the line numbers.
+        if let Some(editor) = &mut dark.highlight {
+            editor.editor_background = Some(rgb(0x1e1e1e).into());
+            editor.editor_active_line = Some(rgb(0x262626).into());
         }
         theme.dark_theme = Rc::new(dark);
     });

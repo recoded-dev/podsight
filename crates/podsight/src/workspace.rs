@@ -87,6 +87,12 @@ impl Workspace {
         })
     }
 
+    /// What the user edited and didn't send to the cluster yet.
+    pub fn unsent(&self, cx: &App) -> Vec<String> {
+        let cluster = self.cluster.as_ref();
+        cluster.map_or_else(Vec::new, |cluster| cluster.view.read(cx).unsent(cx))
+    }
+
     /// Lets the user type or use the arrow keys right away.
     fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_in_front {

@@ -30,4 +30,8 @@ async fn dark_is_gray_and_not_black(cx: &mut TestAppContext) {
     }
     let background = with_window(cx, window, |_, cx| cx.theme().background);
     assert_eq!(background, rgb(0x1e1e1e).into());
+    let editor = with_window(cx, window, |_, cx| {
+        cx.theme().highlight_theme.style.editor_background
+    });
+    assert_eq!(editor, Some(background));
 }

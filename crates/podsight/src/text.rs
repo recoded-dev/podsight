@@ -28,6 +28,16 @@ pub fn read_only_editor(window: &mut Window, cx: &mut Context<EditorState>) -> E
     editor
 }
 
+/// Many lines of text to change.
+pub fn edit_text(window: &mut Window, cx: &mut Context<EditorState>) -> EditorState {
+    EditorState::new(window, cx)
+        // Errors mention them.
+        .line_number(true)
+        .folding(true)
+        .soft_wrap(true)
+        .scroll_beyond_last_line(Some(0))
+}
+
 /// For the start of a sentence.
 pub fn upper(text: &str) -> String {
     let mut letters = text.chars();

@@ -39,7 +39,7 @@ use crate::{
     kinds::Kinds,
     namespace_picker::NamespacePicker,
     preferences::{list_settings, remember_list},
-    resource_table::{Clicked, ResourceTable, Sorted},
+    resource_table::{Clicked, EditRow, ResourceTable, Sorted},
     text::upper,
 };
 
@@ -70,7 +70,7 @@ pub struct ListView {
     clicked: Option<Clicked>,
     panels: Entity<ResizableState>,
     _ticking: Task<()>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 struct Details {
@@ -99,6 +99,8 @@ pub enum ListEvent {
     MoveToTab(Entity<DetailsPane>),
     /// Open a tab, and maybe show it.
     OpenTab { about: About, is_shown: bool },
+    /// Edit this in a tab. The details of it may just have moved to one.
+    Edit(ResourceRef),
     /// Go to the pods in this namespace.
     ShowPods(String),
     /// Connect to the cluster again.
@@ -168,6 +170,9 @@ impl ListView {
                     this.open(about, window, cx);
                 }
                 this.clicked = Some(clicked.clone());
+            }),
+            cx.subscribe(&table, |_, _, EditRow(about), cx| {
+                cx.emit(ListEvent::Edit(about.clone()));
             }),
             cx.subscribe(&table, |this, _, _: &Sorted, cx| {
                 this.update_table(cx, |_| {});
@@ -528,6 +533,10 @@ impl ListView {
             _events: cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                 PaneEvent::Close => this.close(window, cx),
                 PaneEvent::OpenInTab => this.move_to_tab(cx),
+                PaneEvent::Edit(about) => {
+                    this.move_to_tab(cx);
+                    cx.emit(ListEvent::Edit(about.clone()));
+                }
                 PaneEvent::OpenTab { about, is_shown } => cx.emit(ListEvent::OpenTab {
                     about: about.clone(),
                     is_shown: *is_shown,

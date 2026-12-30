@@ -1,17 +1,18 @@
 //! The dialogs that ask before anything in a cluster changes. Only this file
 //! may confirm a change.
 
-use std::{rc::Rc, time::SystemTime};
+use std::{cell::Cell, rc::Rc, time::SystemTime};
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, Task, Window,
+    App, AppContext, Context, Entity, IntoElement, ParentElement, Pixels, Render, SharedString,
+    Styled, Subscription, Task, Window,
     base::TestSupportExt,
     component::{
         ActiveTheme, Disableable, StyledExt, WindowExt,
         alert::Alert,
-        button::{Button, ButtonVariants},
-        dialog::DialogId,
+        button::{Button, ButtonVariant, ButtonVariants},
+        dialog::{DialogButtonProps, DialogId},
+        diff::{Diff, DiffFile, DiffState},
         input::{Input, InputEvent, InputState, NumberInput},
         notification::Notification,
     },
@@ -20,10 +21,12 @@ use gpui_kit::{
     px, rems,
 };
 use podsight_core::{
-    Action, Backend, Change, Cluster, Error, ResourceKind, ResourceRef, Result, Subject,
+    Action, Backend, Change, Cluster, Edit, Error, ResourceKind, ResourceRef, Result, Review,
+    Subject,
 };
 
 use crate::{
+    actions::Actions,
     overview::fact,
     text::{text, upper},
 };
@@ -43,7 +46,7 @@ pub fn allow_changes(
     window.open_alert_dialog(cx, move |dialog, _, _| {
         let (cluster, when_allowed) = (cluster.clone(), when_allowed.clone());
         dialog
-            .w(px(460.))
+            .width(px(460.))
             .title(format!("Allow changes to {}?", cluster.context()))
             .description(
                 "This is for this workspace, until you switch to another cluster or quit \
@@ -59,6 +62,46 @@ pub fn allow_changes(
     });
 }
 
+/// Asks whether edits can go. `then` happens if they can.
+pub fn discard_edits(
+    names: &[String],
+    then: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let title = format!("Discard your changes to {}?", names.join(" and "));
+    let then = Rc::new(then);
+    let shown = Rc::new(Cell::new(None));
+    let this = shown.clone();
+    let dialog = window.open_alert_dialog(cx, move |dialog, _, _| {
+        let (this, then) = (this.clone(), then.clone());
+        dialog
+            .width(px(460.))
+            .title(title.clone())
+            .description("They are only in PodSight. The cluster doesn't have them yet.")
+            .confirm()
+            .button_props(
+                DialogButtonProps::default()
+                    .ok_text("Discard")
+                    .ok_variant(ButtonVariant::Danger)
+                    .cancel_text("Keep editing"),
+            )
+            .on_ok(move |_, window, cx| {
+                let (this, then) = (this.get(), then.clone());
+                // What had the focus is about to go, so the dialog has to give
+                // it back first.
+                window.defer(cx, move |window, cx| {
+                    if let Some(this) = this {
+                        window.close_dialog_by_id(this, cx);
+                    }
+                    then(window, cx);
+                });
+                false
+            })
+    });
+    shown.set(Some(dialog));
+}
+
 /// Shows what a change does and to what, and makes it if the user agrees.
 pub struct Confirmation {
     backend: Rc<Backend>,
@@ -69,6 +112,8 @@ pub struct Confirmation {
     subject: Option<Subject>,
     /// What the user has to type first.
     field: Option<Entity<InputState>>,
+    /// Only for an edit.
+    edited: Option<Edited>,
     _typing: Option<Subscription>,
     problem: Option<SharedString>,
     is_sending: bool,
@@ -76,7 +121,72 @@ pub struct Confirmation {
     _task: Task<()>,
 }
 
+type WhenDone = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// What an edit would do.
+struct Edited {
+    edit: Edit,
+    /// Missing while the cluster is asked again.
+    review: Option<Review>,
+    diff: Entity<DiffState>,
+    /// Also for those who can't see the lines.
+    patch: SharedString,
+    shows_values: bool,
+    when_done: WhenDone,
+}
+
+impl Edited {
+    fn show(&mut self, review: Review, cx: &mut App) {
+        self.patch = review.patch(self.shows_values).into();
+        let files = DiffFile::parse(&self.patch).unwrap_or_default();
+        let files = files.into_iter().map(|file| file.with_language("yaml"));
+        self.diff = cx.new(|cx| DiffState::new(files, cx));
+        self.review = Some(review);
+    }
+}
+
 impl Confirmation {
+    /// Shows what comes of an edit, and makes it if the user agrees.
+    pub fn review(
+        actions: &Actions,
+        edit: Edit,
+        review: Review,
+        shows_values: bool,
+        when_done: impl Fn(&mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let subject = edit.subject().clone();
+        let about = subject.about().clone();
+        let title = format!("Apply your changes to {}?", what(&about));
+        let this = cx.new(|cx| {
+            let mut edited = Edited {
+                edit,
+                review: None,
+                diff: cx.new(|cx| DiffState::new([], cx)),
+                patch: SharedString::default(),
+                shows_values,
+                when_done: Rc::new(when_done),
+            };
+            edited.show(review, cx);
+            Self {
+                backend: actions.backend.clone(),
+                cluster: actions.cluster.clone(),
+                about,
+                action: Action::Edit,
+                subject: Some(subject),
+                field: None,
+                edited: Some(edited),
+                _typing: None,
+                problem: None,
+                is_sending: false,
+                dialog: None,
+                _task: Task::ready(()),
+            }
+        });
+        Self::show(&this, title, px(760.), window, cx);
+    }
+
     pub fn open(
         backend: Rc<Backend>,
         cluster: Cluster,
@@ -113,6 +223,7 @@ impl Confirmation {
                     })
                 }),
                 field,
+                edited: None,
                 problem: None,
                 is_sending: false,
                 dialog: None,
@@ -121,11 +232,15 @@ impl Confirmation {
             this.look_up(window, cx);
             this
         });
+        Self::show(&this, title, px(480.), window, cx);
+    }
+
+    fn show(this: &Entity<Self>, title: String, width: Pixels, window: &mut Window, cx: &mut App) {
         let shown = this.clone();
         let dialog = window.open_alert_dialog(cx, move |dialog, _, _| {
             let (when_ok, when_cancelled) = (shown.clone(), shown.clone());
             dialog
-                .w(px(480.))
+                .width(width)
                 .title(title.clone())
                 .child(shown.clone())
                 // Its own buttons are in there.
@@ -145,6 +260,10 @@ impl Confirmation {
     /// The list on screen can be behind, and a name says nothing about whether
     /// it is still the same one.
     fn look_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edited.is_some() {
+            self.try_out(window, cx);
+            return;
+        }
         self.subject = None;
         let subject = self
             .backend
@@ -161,6 +280,29 @@ impl Confirmation {
                     Err(error) => {
                         this.problem.get_or_insert_with(|| sentence(&error));
                     }
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    /// Finds out again what comes of the edit.
+    fn try_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edited) = &mut self.edited else {
+            return;
+        };
+        edited.review = None;
+        let review = self.backend.try_out(&edited.edit);
+        self._task = cx.spawn_in(window, async move |this, cx| {
+            let review = review.await;
+            this.update(cx, |this, cx| {
+                match (review, &mut this.edited) {
+                    (Ok(review), Some(edited)) => edited.show(review, cx),
+                    (Err(error), _) => {
+                        this.problem.get_or_insert_with(|| sentence(&error));
+                    }
+                    (Ok(_), None) => {}
                 }
                 cx.notify();
             })
@@ -198,8 +340,10 @@ impl Confirmation {
                 let (now, wanted) = self.numbers(cx)?;
                 (now != wanted).then(|| subject.scale(wanted))
             }
-            // Not offered yet.
-            Action::Edit => None,
+            Action::Edit => {
+                let review = self.edited.as_ref()?.review.as_ref()?;
+                review.changes_something().then(|| review.change())
+            }
             Action::Delete => {
                 let typed = self.field.as_ref().map(|field| field.read(cx).value());
                 let is_sure = typed.is_none_or(|typed| typed == self.about.name.as_str());
@@ -230,6 +374,10 @@ impl Confirmation {
             Ok(()) => {
                 window.push_notification(Notification::success(self.done(cx)), cx);
                 self.close(window, cx);
+                if let Some(edited) = &self.edited {
+                    let when_done = edited.when_done.clone();
+                    window.defer(cx, move |window, cx| when_done(window, cx));
+                }
             }
             Err(error) => {
                 self.problem = Some(sentence(&error));
@@ -258,7 +406,10 @@ impl Confirmation {
                     .to_owned()
             }
             Action::Scale => scale_explanation(self.numbers(cx), &self.about),
-            Action::Edit => String::new(),
+            Action::Edit => {
+                let review = self.edited.as_ref().and_then(|it| it.review.as_ref());
+                edit_explanation(review)
+            }
             Action::Delete => {
                 let owner = self.subject.as_ref().and_then(Subject::owner);
                 delete_explanation(&self.about, owner)
@@ -274,7 +425,7 @@ impl Confirmation {
                 let (_, wanted) = self.numbers(cx).unwrap_or_default();
                 format!("{what} is scaling to {}.", count(wanted, &self.about))
             }
-            Action::Edit => format!("{what} has changed."),
+            Action::Edit => format!("Your changes to {what} were made."),
             Action::Delete => format!("{what} is being deleted."),
         }
     }
@@ -297,6 +448,35 @@ impl Confirmation {
         let title = div().text_color(cx.theme().muted_foreground).child(title);
         let field = div().id("change-name").test_support().child(field);
         Some(div().v_flex().gap_2().child(title).child(field))
+    }
+
+    fn lines(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let edited = self.edited.as_ref()?;
+        if !edited.review.as_ref()?.changes_something() {
+            return None;
+        }
+        // It only draws what is visible, so it needs a height.
+        // The first two have the name of the file.
+        let count = edited.patch.lines().count().saturating_sub(2);
+        let height = f32::from(u16::try_from(count).unwrap_or(u16::MAX)) * 1.32 + 0.3;
+        Some(
+            div()
+                .id("change-diff")
+                .test_support()
+                .aria_label(edited.patch.clone())
+                .h(rems(height.min(24.)))
+                .border_1()
+                .border_color(cx.theme().border)
+                .rounded(cx.theme().radius)
+                .overflow_hidden()
+                .text_sm()
+                .child(
+                    Diff::new(&edited.diff)
+                        .header_visible(false)
+                        .line_number(false)
+                        .soft_wrap(true),
+                ),
+        )
     }
 
     fn facts(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -442,13 +622,35 @@ fn scale_explanation(numbers: Option<(u32, u32)>, about: &ResourceRef) -> String
     }
 }
 
+fn edit_explanation(review: Option<&Review>) -> String {
+    let Some(review) = review else {
+        return "The cluster is asked what would change.".to_owned();
+    };
+    if !review.changes_something() {
+        return "Nothing would change. The cluster has it like this already.".to_owned();
+    }
+    let mut parts = Vec::new();
+    if review.has_other_changes() {
+        parts.push(
+            "Someone else changed it after you started. Your changes are made in the newest \
+             version, so check that they still make sense.",
+        );
+    }
+    if review.replaces_pods() {
+        parts
+            .push("Kubernetes replaces its pods with new ones, because their description changes.");
+    }
+    parts.push("These lines will be different:");
+    parts.join(" ")
+}
+
 /// Such as `Deployment web`.
-fn what(about: &ResourceRef) -> String {
+pub fn what(about: &ResourceRef) -> String {
     format!("{} {}", about.kind.name, about.name)
 }
 
 /// Errors are parts of a sentence.
-fn sentence(error: &Error) -> SharedString {
+pub fn sentence(error: &Error) -> SharedString {
     let text = upper(&error.to_string());
     if text.ends_with('.') {
         text.into()
@@ -462,7 +664,15 @@ impl Render for Confirmation {
         let explanation = self.explanation(cx);
         let warnings = self.subject.as_ref().map(Subject::warnings);
         let warnings = warnings.unwrap_or_default();
-        let is_waiting = self.subject.is_none() && self.problem.is_none();
+        let is_known = match &self.edited {
+            Some(edited) => edited.review.is_some(),
+            None => self.subject.is_some(),
+        };
+        let is_waiting = !is_known && self.problem.is_none();
+        let label = match self.action {
+            Action::Edit => "Apply changes".to_owned(),
+            action => upper(action.verb()),
+        };
         let buttons = div()
             .h_flex()
             .justify_end()
@@ -481,7 +691,7 @@ impl Render for Confirmation {
                         Action::Delete => button.danger(),
                         _ => button.primary(),
                     })
-                    .label(upper(self.action.verb()))
+                    .label(label)
                     .loading(self.is_sending || is_waiting)
                     .disabled(self.change(cx).is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
@@ -500,6 +710,7 @@ impl Render for Confirmation {
                     .aria_label(explanation.clone())
                     .child(explanation),
             )
+            .children(self.lines(cx))
             .when(self.action == Action::Delete, |dialog| {
                 dialog.children(self.name_field(cx))
             })

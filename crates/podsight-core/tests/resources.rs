@@ -66,8 +66,11 @@ fn finds_the_kinds_that_can_be_followed() {
     assert_eq!(keys, ["events", "nodes", "pods", "widgets.example.com"]);
     assert_eq!(kinds[3].kind, widget());
     assert!(!kinds[1].kind.is_namespaced);
-    assert_eq!(kinds[1].actions, [Action::Delete]);
-    assert_eq!(kinds[3].actions, [Action::Scale, Action::Delete]);
+    assert_eq!(kinds[1].actions, [Action::Edit, Action::Delete]);
+    assert_eq!(
+        kinds[3].actions,
+        [Action::Scale, Action::Edit, Action::Delete]
+    );
 
     // Before version 1.26, Kubernetes has to be asked for each group. One that
     // doesn't answer should not hide the others.

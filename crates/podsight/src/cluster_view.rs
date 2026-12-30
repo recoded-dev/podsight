@@ -21,7 +21,7 @@ use podsight_core::{Backend, Cluster, ResourceKind, WatchState};
 
 use crate::{
     about::About,
-    confirm::allow_changes,
+    confirm::{allow_changes, discard_edits},
     details_pane::{DetailsPane, PaneEvent},
     details_view::DetailsView,
     kind_groups::{KindGroup, group_kinds},
@@ -31,6 +31,7 @@ use crate::{
     namespace_list::Namespaces,
     namespace_picker::{NamespacePicker, Picked},
     palette::{Choice, Place},
+    yaml_view::ReviewChanges,
 };
 
 actions!(
@@ -65,12 +66,13 @@ pub fn bind_keys(cx: &mut App) {
     bind_in(cx, Some(KEY_CONTEXT), "secondary-}", NextTab);
     bind_in(cx, Some(KEY_CONTEXT), "secondary-{", PreviousTab);
     // A text field uses the same keys to indent, and on Linux and Windows to
-    // delete. That makes no sense in the details, where nothing can be edited.
-    for context in [KEY_CONTEXT, "Details > Input"] {
+    // delete. That makes no sense in the details, unless the user edits something.
+    for context in [KEY_CONTEXT, "Details && !Editing > Input"] {
         bind_in(cx, Some(context), "secondary-k", ClearLogs);
         bind_in(cx, Some(context), "secondary-[", GoBack);
         bind_in(cx, Some(context), "secondary-]", GoForward);
     }
+    bind_in(cx, Some("Details && Editing"), "secondary-s", ReviewChanges);
 }
 
 /// One connected cluster: the sidebar, a page with a list for each kind of
@@ -105,6 +107,7 @@ struct Details {
     _subscriptions: [Subscription; 2],
 }
 
+#[derive(Clone)]
 pub enum ClusterEvent {
     /// The user wants to choose another cluster.
     Switch,
@@ -204,20 +207,24 @@ impl ClusterView {
                     ListEvent::OpenTab { about, is_shown } => {
                         this.open_tab(about, *is_shown, window, cx);
                     }
+                    ListEvent::Edit(about) => {
+                        this.edit(&about.clone().into(), window, cx);
+                    }
                     ListEvent::ShowPods(namespace) => {
                         let chosen = Namespaces::from([namespace.clone()]);
                         this.namespaces
                             .update(cx, |namespaces, cx| namespaces.choose(chosen, cx));
                         this.show_page(&ResourceKind::pod(), window, cx);
                     }
-                    ListEvent::Reconnect => cx.emit(ClusterEvent::Reconnect {
-                        context: this.cluster.context().to_owned(),
-                        shown: Shown {
+                    ListEvent::Reconnect => {
+                        let shown = Shown {
                             kind: this.page().read(cx).kind().clone(),
                             namespaces: this.namespaces.read(cx).chosen(cx).clone(),
                             is_read_only: this.cluster.is_read_only(),
-                        },
-                    }),
+                        };
+                        let context = this.cluster.context().to_owned();
+                        this.leave(ClusterEvent::Reconnect { context, shown }, window, cx);
+                    }
                 }),
                 // For the status bar and the strip with workspaces.
                 cx.observe(&view, |_, _, cx| cx.notify()),
@@ -346,7 +353,8 @@ impl ClusterView {
                             this.close_tab_at(place, window, cx);
                         }
                     }
-                    PaneEvent::OpenInTab => {}
+                    // It is one already.
+                    PaneEvent::OpenInTab | PaneEvent::Edit(_) => {}
                     PaneEvent::OpenTab { about, is_shown } => {
                         this.open_tab(about, *is_shown, window, cx);
                     }
@@ -395,6 +403,39 @@ impl ClusterView {
         if is_shown {
             self.show_tab(self.tab_of(about, cx), window, cx);
         }
+    }
+
+    /// Edits something in a tab, which can be the one in front.
+    fn edit(&mut self, about: &About, window: &mut Window, cx: &mut Context<Self>) {
+        let front = self.front.map(|place| self.tabs[place].view.clone());
+        if front.is_none_or(|front| front.read(cx).about(cx) != about) {
+            self.open_tab(about, true, window, cx);
+        }
+        if let Some(place) = self.front {
+            let view = self.tabs[place].view.clone();
+            view.update(cx, |view, cx| view.edit(window, cx));
+        }
+    }
+
+    /// What the user edited and didn't send to the cluster yet.
+    pub fn unsent(&self, cx: &App) -> Vec<String> {
+        let tabs = self.tabs.iter().map(|tab| tab.view.read(cx));
+        let changed = tabs.filter(|tab| tab.has_changes(cx));
+        changed.map(|tab| tab.about(cx).kind_and_name()).collect()
+    }
+
+    /// Asks first if something would get lost.
+    fn leave(&self, event: ClusterEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let unsent = self.unsent(cx);
+        if unsent.is_empty() {
+            cx.emit(event);
+            return;
+        }
+        let this = cx.weak_entity();
+        let leave = move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |_, cx| cx.emit(event.clone())).ok();
+        };
+        discard_edits(&unsent, leave, window, cx);
     }
 
     fn tab_of(&self, about: &About, cx: &App) -> Option<usize> {
@@ -453,6 +494,26 @@ impl ClusterView {
     }
 
     fn close_tab_at(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let view = &self.tabs[place].view;
+        if !view.read(cx).has_changes(cx) {
+            self.remove_tab(place, window, cx);
+            return;
+        }
+        let name = view.read(cx).about(cx).kind_and_name();
+        let (this, view) = (cx.weak_entity(), view.clone());
+        let close = move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                let place = this.tabs.iter().position(|tab| tab.view == view);
+                if let Some(place) = place {
+                    this.remove_tab(place, window, cx);
+                }
+            })
+            .ok();
+        };
+        discard_edits(&[name], close, window, cx);
+    }
+
+    fn remove_tab(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.remove(place);
         // Closing the one in front shows the one before it, and in the end the
         // page with a list.
@@ -596,7 +657,9 @@ impl ClusterView {
                             .ml(rems(-0.5))
                             .icon(IconName::ArrowLeft)
                             .label("Switch cluster")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ClusterEvent::Switch))),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.leave(ClusterEvent::Switch, window, cx);
+                            })),
                     ),
             )
             .child(
