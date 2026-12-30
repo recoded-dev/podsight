@@ -412,6 +412,8 @@ impl Review {
 mod tests {
     use k8s_openapi::serde_json::json;
 
+    use std::collections::BTreeMap;
+
     use super::*;
 
     fn container(name: &str, password: &str) -> Value {
@@ -584,12 +586,19 @@ mod tests {
             "\"",
             "\n\n x",
             "x\n\n",
+            "0b1",
+            "0o17",
+            "2001-01-01",
+            "!foo",
+            "off",
+            "n",
             "1_000",
             "<<",
             "=",
         ];
         let object = json!({
             "words": words.as_slice(),
+            "names": words.map(|word| (word, word)).into_iter().collect::<BTreeMap<_, _>>(),
             "numbers": [1, -1, 1.5, 1e30, u64::MAX, i64::MIN],
             "others": [true, null, {}, []],
         });
