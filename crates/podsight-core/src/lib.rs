@@ -25,6 +25,7 @@ mod status;
 mod table;
 mod totals;
 mod usage;
+mod warnings;
 mod watch;
 
 pub use backend::{Backend, BackendTask, Cluster};

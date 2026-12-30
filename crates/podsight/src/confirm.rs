@@ -456,6 +456,8 @@ fn sentence(error: &Error) -> SharedString {
 impl Render for Confirmation {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let explanation = self.explanation(cx);
+        let warnings = self.subject.as_ref().map(Subject::warnings);
+        let warnings = warnings.unwrap_or_default();
         let is_waiting = self.subject.is_none() && self.problem.is_none();
         let buttons = div()
             .h_flex()
@@ -497,6 +499,13 @@ impl Render for Confirmation {
             .when(self.action == Action::Delete, |dialog| {
                 dialog.children(self.name_field(cx))
             })
+            .children(warnings.iter().enumerate().map(|(place, warning)| {
+                div()
+                    .id(("change-warning", place))
+                    .test_support()
+                    .aria_label(warning.clone())
+                    .child(Alert::warning("warning", warning.clone()))
+            }))
             .children(self.problem.clone().map(|problem| {
                 div()
                     .id("change-problem")

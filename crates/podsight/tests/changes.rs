@@ -45,6 +45,13 @@ fn start() -> FakeCluster {
     server.put_object("deployments", "shop", "web", r#""web""#, "", spec);
     let owner = r#""ownerReferences":[{"apiVersion":"apps/v1","kind":"ReplicaSet","name":"web-7d","uid":"1","controller":true}],"#;
     server.put_pod_with_metadata("shop", "web-1", owner, APP, RUNNING);
+    server.add_kind(
+        "autoscaling/v1",
+        "horizontalpodautoscalers",
+        "HorizontalPodAutoscaler",
+        true,
+        &columns,
+    );
     server.add_kind("v1", "namespaces", "Namespace", false, &columns);
     server.put("namespaces", "", "shop", r#""shop""#);
     server
@@ -375,4 +382,29 @@ async fn deleting_a_namespace_takes_its_name(cx: &mut TestAppContext) {
     let written = server.written();
     assert_eq!(written.len(), 1, "{written:?}");
     assert_eq!(written[0].path, "/api/v1/namespaces/shop");
+}
+
+#[gpui_kit::test]
+async fn warns_when_something_else_chooses_the_number(cx: &mut TestAppContext) {
+    let server = start();
+    let target = r#""scaleTargetRef":{"apiVersion":"apps/v1","kind":"Deployment","name":"web"}"#;
+    let spec = format!(r#""spec":{{{target},"minReplicas":2,"maxReplicas":9}}"#);
+    let plural = "horizontalpodautoscalers";
+    server.put_object(plural, "shop", "busy", r#""busy""#, "", &spec);
+    let window = open_row_menu(cx, &server, "kind-dev").await;
+    choose(cx, window, "Scale…");
+    let warning = label(cx, window, ("change-warning", 0_usize));
+    let expected = "HorizontalPodAutoscaler busy chooses this number by itself, between 2 and 9.";
+    assert!(warning.starts_with(expected), "{warning}");
+    close_with(cx, window, "cancel");
+
+    // It is only a warning, so it doesn't stand in the way if the user may not
+    // see autoscalers.
+    server.forbid("/apis/autoscaling/v1/namespaces/shop/horizontalpodautoscalers");
+    with_window(cx, window, |window, cx| {
+        window.right_click(("row", 1_usize), cx);
+    });
+    cx.run_until_parked();
+    choose(cx, window, "Scale…");
+    assert_eq!(label(cx, window, ("change-warning", 0_usize)), "");
 }

@@ -6,16 +6,24 @@
 
 use std::{fmt, time::SystemTime};
 
+use futures_util::future::join3;
 use k8s_openapi::{
     jiff::Timestamp,
     serde_json::{self, Value, json},
 };
 use kube::{
-    api::{DeleteParams, GetParams, Patch, PatchParams, Preconditions, PropagationPolicy},
+    api::{
+        DeleteParams, GetParams, ListParams, Patch, PatchParams, Preconditions, PropagationPolicy,
+    },
     core::{DynamicObject, Request, Resource},
 };
 
-use crate::{Cluster, Error, ResourceKind, ResourceRef, Result, pods::age, resources::time};
+use crate::{
+    Cluster, Error, ResourceKind, ResourceRef, Result,
+    pods::age,
+    resources::time,
+    warnings::{autoscalers, warnings},
+};
 
 /// Who made a change, for Kubernetes' own records.
 const MANAGER: &str = "podsight";
@@ -56,6 +64,7 @@ pub struct Subject {
     uid: String,
     created: Option<SystemTime>,
     owner: Option<String>,
+    warnings: Vec<String>,
     replicas: Option<u32>,
 }
 
@@ -75,6 +84,11 @@ impl Subject {
     /// What made it and looks after it, such as `ReplicaSet web-5d9c`.
     pub fn owner(&self) -> Option<&str> {
         self.owner.as_deref()
+    }
+
+    /// Why the change may not do what the user expects.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// How many pods it should have. Only known when asked with
@@ -224,23 +238,42 @@ pub(crate) async fn look_up(
         })?;
         serde_json::from_str(&text).map_err(|_| Error::UnknownAnswer)
     };
-    let object = get(resources.get(&about.name, &GetParams::default())).await?;
-    let replicas = if action == Action::Scale {
+    let object = get(resources.get(&about.name, &GetParams::default()));
+    let scale = async {
+        if action != Action::Scale {
+            return Ok(None);
+        }
         // Every kind has its own place for the number, except here.
         let scale = get(resources.get_subresource("scale", &about.name)).await?;
         let replicas = scale.pointer("/spec/replicas").and_then(Value::as_u64);
         // Kubernetes leaves out a zero.
-        Some(u32::try_from(replicas.unwrap_or(0)).map_err(|_| Error::UnknownAnswer)?)
-    } else {
-        None
+        let replicas = u32::try_from(replicas.unwrap_or(0));
+        replicas.map(Some).map_err(|_| Error::UnknownAnswer)
     };
+    let autoscalers = async {
+        let autoscalers = autoscalers(about).filter(|_| action == Action::Scale)?;
+        let list = self::resources(&autoscalers).list(&ListParams::default());
+        // It is only for a warning, and not everyone may see them.
+        get(list).await.ok()
+    };
+    let (object, replicas, autoscalers) = join3(object, scale, autoscalers).await;
+    let (object, replicas) = (object?, replicas?);
+    let owner = owner(&object);
+    let warnings = warnings(
+        about,
+        &object,
+        action,
+        owner.as_deref(),
+        autoscalers.as_ref(),
+    );
     let metadata = |field: &str| object.get("metadata")?.get(field)?.as_str();
     Ok(Subject {
         cluster: cluster.clone(),
         about: about.clone(),
         uid: metadata("uid").ok_or(Error::UnknownAnswer)?.to_owned(),
         created: metadata("creationTimestamp").and_then(time),
-        owner: owner(&object),
+        owner,
+        warnings,
         replicas,
     })
 }
