@@ -69,6 +69,8 @@ async fn a_container_has_a_tab_of_its_own(cx: &mut TestAppContext) {
     assert_eq!(label(cx, window, "tab-app"), "app, in web");
     wait_for_label(cx, window, "details-status", "Running");
     assert_eq!(label(cx, window, "details-of"), "app");
+    // There is no explanation before the events are known.
+    wait_for_label(cx, window, "events-note", "None.");
     assert_eq!(label(cx, window, "explanation"), "", "only proxy is broken");
     assert_eq!(
         label(cx, window, ("variable", 0_usize)),
@@ -117,6 +119,7 @@ async fn a_broken_container_is_explained_in_its_tab(cx: &mut TestAppContext) {
 
     click(cx, window, "tab-proxy");
     assert_eq!(label(cx, window, "details-of"), "proxy");
+    wait_for_label(cx, window, "explanation", "The image cannot be downloaded.");
     let explanation = label(cx, window, "explanation");
     assert!(explanation.contains("envoy:1"), "{explanation}");
     assert_eq!(label(cx, window, "container-message"), "not found");
