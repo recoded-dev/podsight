@@ -28,6 +28,7 @@ use crate::{
     menu::bind_in,
     namespace_list::Namespaces,
     namespace_picker::{NamespacePicker, Picked},
+    palette::{Choice, Place},
 };
 
 actions!(
@@ -238,6 +239,73 @@ impl ClusterView {
                 self.pages[&key].view.update(cx, ListView::resume);
             }
             self.page = key;
+        }
+    }
+
+    /// Everything that the palette can go to in this cluster.
+    pub fn choices(&self, cx: &App) -> Vec<Choice> {
+        let mut choices = Vec::new();
+        for (place, tab) in self.tabs.iter().enumerate() {
+            let about = tab.view.read(cx).about(cx);
+            let what = what_and_where(about);
+            choices.push(Choice::new(Place::Tab(place), about.name.clone(), what));
+        }
+        let mut groups = group_kinds(self.kinds.read(cx).all());
+        groups.reverse();
+        // Goes through them in the order of the sidebar.
+        while let Some(group) = groups.pop() {
+            choices.extend(group.kinds.into_iter().map(|kind| {
+                let (title, about) = (kind.title(), kind.group.clone());
+                let about = if kind.is_custom() {
+                    about
+                } else {
+                    String::new()
+                };
+                Choice::new(Place::Page(kind), title, about)
+            }));
+            groups.extend(group.groups.into_iter().rev());
+        }
+        // Without their pages, nobody knows which ones there are.
+        for page in self.pages.values() {
+            let page = page.view.read(cx);
+            if *page.kind() == ResourceKind::namespace() {
+                continue;
+            }
+            choices.extend(page.items(cx).iter().map(|item| {
+                let about = item.reference(page.kind());
+                let what = what_and_where(&about);
+                Choice::new(Place::Resource(about), item.name().to_owned(), what)
+            }));
+        }
+        let all = Choice::new(Place::Namespace(None), "All namespaces", "");
+        choices.push(all);
+        choices.extend(
+            self.namespaces
+                .read(cx)
+                .names(cx)
+                .map(|name| Choice::new(Place::Namespace(Some(name.clone())), name.clone(), "")),
+        );
+        choices
+    }
+
+    pub fn go_to(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        match place {
+            Place::Tab(place) => self.show_tab(Some(place), window, cx),
+            Place::Page(kind) => self.show_page(&kind, window, cx),
+            Place::Resource(about) => {
+                self.show_page(&about.kind, window, cx);
+                self.page()
+                    .clone()
+                    .update(cx, |page, cx| page.reveal(about, window, cx));
+            }
+            Place::Namespace(name) => {
+                let chosen = Namespaces::from_iter(name);
+                self.namespaces
+                    .update(cx, |namespaces, cx| namespaces.choose(chosen, cx));
+                self.show_tab(None, window, cx);
+            }
+            // The strip does this.
+            Place::Workspace(_) => {}
         }
     }
 

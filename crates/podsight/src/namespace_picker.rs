@@ -60,6 +60,11 @@ impl NamespacePicker {
         }
     }
 
+    /// All that are known.
+    pub fn names<'a>(&self, cx: &'a App) -> impl Iterator<Item = &'a String> + use<'a> {
+        self.list.read(cx).delegate().names().iter()
+    }
+
     pub fn chosen<'a>(&self, cx: &'a App) -> &'a Namespaces {
         self.list.read(cx).delegate().chosen()
     }

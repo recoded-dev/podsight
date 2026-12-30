@@ -5,7 +5,7 @@ use gpui_kit::{
     ParentElement, Render, Role, SharedString, Styled, Subscription, Task, Window, actions,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Icon, IconName, Placement, Selectable, StyledExt, TitleBar,
+        ActiveTheme, Icon, IconName, Placement, Selectable, Sizable, StyledExt, TitleBar,
         badge::Badge,
         button::{Button, ButtonVariants},
         menu::{ContextMenuExt, PopupMenuItem},
@@ -16,7 +16,11 @@ use gpui_kit::{
 };
 use podsight_core::{Backend, Contexts, Result};
 
-use crate::{menu::bind, workspace::Workspace};
+use crate::{
+    menu::{bind, bind_in},
+    palette::{Choice, Chosen, OpenPalette, Palette, Place},
+    workspace::Workspace,
+};
 
 actions!(podsight, [NewWorkspace, Close]);
 
@@ -28,6 +32,9 @@ struct ShowWorkspace(usize);
 pub fn bind_keys(cx: &mut App) {
     bind(cx, "secondary-t", NewWorkspace);
     bind(cx, "secondary-w", Close);
+    bind(cx, "secondary-p", OpenPalette);
+    // On Linux and Windows, a text field uses it to go to the line above.
+    bind_in(cx, Some("Input"), "secondary-p", OpenPalette);
     for number in 1..=NUMBERED {
         bind(
             cx,
@@ -58,6 +65,8 @@ pub struct Workspaces {
     /// Runs while ⌘ is held, or Ctrl on Windows and Linux.
     holding: Option<Task<()>>,
     _activated: Subscription,
+    /// Waits for what the user chooses in the palette.
+    _choosing: Option<Subscription>,
     /// Shortcuts only work while something in the window has the focus. This
     /// gets it when the user clicks next to everything else.
     focus: FocusHandle,
@@ -88,6 +97,7 @@ impl Workspaces {
             // After switching to another app with ⌘Tab, nobody tells this one
             // that the key is up again.
             _activated: cx.observe_window_activation(window, |this, _, cx| this.hold(false, cx)),
+            _choosing: None,
             focus: cx.focus_handle(),
         };
         this.add(window, cx);
@@ -159,6 +169,29 @@ impl Workspaces {
                 .ok();
             }));
         }
+    }
+
+    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The key goes up while the palette has the focus.
+        self.hold(false, cx);
+        let mut choices = self.open[self.current].view.read(cx).choices(cx);
+        for (place, workspace) in self.open.iter().enumerate() {
+            if place != self.current {
+                let name = workspace.view.read(cx).cluster_name(cx);
+                let name = name.unwrap_or_else(|| "Choose a cluster".into());
+                choices.push(Choice::new(Place::Workspace(place), name, ""));
+            }
+        }
+        let palette = Palette::open(choices, window, cx);
+        let choosing = cx.subscribe_in(&palette, window, |this, _, Chosen(place), window, cx| {
+            if let Place::Workspace(place) = place {
+                this.show(*place, window, cx);
+            } else {
+                let view = this.open[this.current].view.clone();
+                view.update(cx, |view, cx| view.go_to(place.clone(), window, cx));
+            }
+        });
+        self._choosing = Some(choosing);
     }
 
     fn update_title(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -318,6 +351,9 @@ impl Render for Workspaces {
                 this.hold(is_held, cx);
             }))
             .on_action(cx.listener(|this, _: &NewWorkspace, window, cx| this.add(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
+                this.open_palette(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &Close, window, cx| {
                 // A tab inside the workspace goes first, wherever the focus is.
                 let current = &this.open[this.current];
@@ -334,12 +370,25 @@ impl Render for Workspaces {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(
-                TitleBar::new().child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("PodSight"),
-                ),
+                TitleBar::new()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("PodSight"),
+                    )
+                    .child(
+                        Button::new("open-palette")
+                            .ghost()
+                            .small()
+                            .mr_2()
+                            .icon(IconName::Search)
+                            .accessibility_label("Go to…")
+                            .tooltip_with_action("Go to…", &OpenPalette, None)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_palette(window, cx)),
+                            ),
+                    ),
             )
             .child(
                 div()

@@ -19,6 +19,7 @@ mod menu;
 mod namespace_list;
 mod namespace_picker;
 mod overview;
+mod palette;
 mod pod_overview;
 mod resource_overview;
 mod resource_table;

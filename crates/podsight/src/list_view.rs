@@ -536,6 +536,20 @@ impl ListView {
         });
     }
 
+    pub fn items<'a>(&self, cx: &'a App) -> &'a [Item] {
+        self.table.read(cx).delegate().items()
+    }
+
+    /// Goes to one item, wherever it is in the list.
+    pub fn reveal(&mut self, about: ResourceRef, window: &mut Window, cx: &mut Context<Self>) {
+        let row = self.table.read(cx).delegate().row_of(&about);
+        self.open(about, window, cx);
+        if let Some(row) = row {
+            self.table
+                .update(cx, |table, cx| table.set_selected_row(row, cx));
+        }
+    }
+
     pub fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(about) = self.selected(cx) {
             self.open(about, window, cx);

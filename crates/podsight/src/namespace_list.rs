@@ -82,6 +82,10 @@ impl NamespaceList {
         this
     }
 
+    pub fn names(&self) -> &BTreeSet<String> {
+        &self.names
+    }
+
     pub fn chosen(&self) -> &Namespaces {
         &self.chosen
     }

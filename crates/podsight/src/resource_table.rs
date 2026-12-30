@@ -18,7 +18,9 @@ use gpui_kit::{
     prelude::*,
     px, rems,
 };
-use podsight_core::{Health, PodRow, PodUsage, ResourceKind, TableColumn, Totals, Usage};
+use podsight_core::{
+    Health, PodRow, PodUsage, ResourceKind, ResourceRef, TableColumn, Totals, Usage,
+};
 
 use crate::{
     amount,
@@ -404,6 +406,21 @@ impl ResourceTable {
         let compact = self.columns.compact.get(place).filter(|_| self.is_compact);
         let compact = compact.and_then(|field| self.columns.get(*field));
         compact.unwrap_or(&self.columns.all[place])
+    }
+
+    /// All of them, whether or not they match the filter.
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    /// Missing if the filter hides it.
+    pub fn row_of(&self, about: &ResourceRef) -> Option<usize> {
+        self.rows.iter().position(|row| match row {
+            Row::Item(Shown { item, .. }) => {
+                item.name() == about.name && item.namespace() == about.namespace
+            }
+            Row::Heading { .. } => false,
+        })
     }
 
     pub fn item(&self, row: usize) -> Option<&Item> {

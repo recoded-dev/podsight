@@ -9,6 +9,7 @@ use podsight_core::{Backend, Contexts, ResourceKind, Result};
 use crate::{
     cluster_picker::{ClusterPicker, Connected},
     cluster_view::{ClusterEvent, ClusterView, Shown, Summary},
+    palette::{Choice, Place},
 };
 
 /// One tile of the strip: first the choice of a cluster, then that cluster.
@@ -61,6 +62,20 @@ impl Workspace {
     pub fn set_in_front(&mut self, is_in_front: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.is_in_front = is_in_front;
         self.focus(window, cx);
+    }
+
+    /// Everything that the palette can go to in this workspace.
+    pub fn choices(&self, cx: &App) -> Vec<Choice> {
+        let cluster = self.cluster.as_ref();
+        cluster.map_or_else(Vec::new, |cluster| cluster.view.read(cx).choices(cx))
+    }
+
+    pub fn go_to(&self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(cluster) = &self.cluster {
+            cluster
+                .view
+                .update(cx, |view, cx| view.go_to(place, window, cx));
+        }
     }
 
     /// Closes the tab in front. Returns whether there was one.
