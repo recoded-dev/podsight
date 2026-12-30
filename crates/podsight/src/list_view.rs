@@ -593,7 +593,14 @@ impl ListView {
             .h_12()
             .px_2()
             .gap_2()
-            .child(div().font_semibold().child(self.kind.title()))
+            .child(
+                // The sidebar has the whole name too.
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_semibold()
+                    .child(self.kind.title()),
+            )
             .children(count.map(|count| {
                 div()
                     .id("count")

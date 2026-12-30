@@ -4,7 +4,7 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::{AnyWindowHandle, ElementId, TestAppContext, test::TestWindowExt};
+use gpui_kit::{AnyWindowHandle, ElementId, TestAppContext, px, size, test::TestWindowExt};
 use support::{
     click, click_label, contexts,
     fake_cluster::{CRASHING, FakeCluster, RUNNING},
@@ -409,4 +409,22 @@ async fn namespaces_are_listed_when_their_pods_are_not_known(cx: &mut TestAppCon
     server.forbid("/api/v1/pods");
     click_label(cx, window, "Namespaces");
     wait_for_label(cx, window, ("row", 0_usize), "shop, –, –, –, –");
+}
+
+#[gpui_kit::test]
+async fn a_long_title_leaves_space_for_the_filter(cx: &mut TestAppContext) {
+    let server = start();
+    let name = [("Name", "string")];
+    let kind = "HorizontalPodAutoscaler";
+    let plural = "horizontalpodautoscalers";
+    server.add_kind("autoscaling/v2", plural, kind, true, &name);
+    let window = open_cluster(cx, &server).await;
+    click_label(cx, window, "HorizontalPodAutoscalers");
+    wait_for_label(cx, window, "count", "0");
+    // The smallest one that is allowed.
+    cx.simulate_window_resize(window, size(px(880.), px(480.)));
+    cx.run_until_parked();
+    let filter = with_window(cx, window, |window, _| window.find("filter").bounds());
+    assert!(filter.right() <= px(880.), "it ends at {}", filter.right());
+    assert!(filter.size.width >= px(120.), "{}", filter.size.width);
 }
