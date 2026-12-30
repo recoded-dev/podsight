@@ -15,6 +15,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com) and [Semanti
 - See where an Ingress sends requests, and whether one of those Services does not exist.
 - Read the values of a ConfigMap one below the other. Those of a Secret are hidden, and you show or copy them one at a time.
 - See more about a container: click its name for the digest of its image, how much CPU and memory it uses, reserves and may use, since when it runs, its ports, command and health checks. The button next to it opens the container in a tab of its own, with its logs, events, where its environment variables come from and which files it gets from elsewhere.
+- Every cluster is read-only until you allow changes with the lock below its name. That lasts until you switch to another cluster or quit. Clusters made with kind allow changes from the start.
 - PodSight is dark gray when your system is dark, and switches along with it.
 - Hide columns with the button next to Group by. PodSight remembers that for each kind of resource, together with the widths, the order and Group by, also after a restart. The file with these settings never has anything about your clusters in it.
 - Press ⌘P (Ctrl+P on Windows and Linux), or click the magnifying glass at the top, to go to a page, a tab, a namespace, another workspace or a resource by typing a part of its name. `web shop` finds what is called web in the namespace shop. Resources are found once their page has been open.

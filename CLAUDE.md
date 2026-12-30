@@ -32,7 +32,7 @@ A change is done when the last three pass. The first build takes several minutes
 
 - Depend only on `gpui-kit`, which pins and re-exports GPUI. Never add `gpui` directly.
 - These APIs change quickly and your memory of them is likely out of date. Use the `gpui-kit` skill if it is installed, and check the source of the locked version in `~/.cargo/registry/src/` before guessing.
-- Take icons from `gpui_kit::component::IconName`. The larger `gpui_kit::assets::IconName` also compiles, but most of its icons are not bundled and show nothing.
+- Take icons from `gpui_kit::component::IconName`. The larger `gpui_kit::assets::IconName` also compiles, but most of its icons show nothing until you add them to `crates/podsight/src/icons.rs`.
 - Use a gpui-kit component before writing your own, and theme colours (`cx.theme()`) rather than fixed ones.
 
 ## Safety

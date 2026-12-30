@@ -111,6 +111,7 @@ impl Workspace {
             _ => Shown {
                 kind: ResourceKind::pod(),
                 namespaces: cluster.namespace().map(str::to_owned).into_iter().collect(),
+                is_read_only: cluster.is_read_only(),
             },
         };
         let view = cx.new(|cx| {

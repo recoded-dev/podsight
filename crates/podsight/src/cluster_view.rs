@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, rc::Rc};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     KeyBinding, ParentElement, Render, Role, SharedString, StyleRefinement, Styled, Subscription,
-    Window, actions,
+    Window, actions, assets,
     base::TestSupportExt,
     component::{
         ActiveTheme, Icon, IconName, Sizable, StyledExt,
@@ -21,6 +21,7 @@ use podsight_core::{Backend, Cluster, ResourceKind, WatchState};
 
 use crate::{
     about::About,
+    confirm::allow_changes,
     details_pane::{DetailsPane, PaneEvent},
     details_view::DetailsView,
     kind_groups::{KindGroup, group_kinds},
@@ -118,6 +119,8 @@ impl EventEmitter<ClusterEvent> for ClusterView {}
 pub struct Shown {
     pub kind: ResourceKind,
     pub namespaces: Namespaces,
+    /// Otherwise the user allowed changes, or kind made the cluster.
+    pub is_read_only: bool,
 }
 
 /// What to know about a cluster that is not on screen.
@@ -136,6 +139,7 @@ impl ClusterView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cluster.set_read_only(shown.is_read_only);
         let chosen = shown.namespaces;
         let namespaces = cx.new(|cx| NamespacePicker::new(&backend, &cluster, chosen, window, cx));
         let kinds = cx.new(|cx| Kinds::new(backend.clone(), cluster.clone(), cx));
@@ -211,6 +215,7 @@ impl ClusterView {
                         shown: Shown {
                             kind: this.page().read(cx).kind().clone(),
                             namespaces: this.namespaces.read(cx).chosen(cx).clone(),
+                            is_read_only: this.cluster.is_read_only(),
                         },
                     }),
                 }),
@@ -581,6 +586,7 @@ impl ClusterView {
                             .font_semibold()
                             .child(context),
                     )
+                    .child(self.lock(cx))
                     .child(
                         Button::new("switch-cluster")
                             .ghost()
@@ -625,6 +631,39 @@ impl ClusterView {
                         ),
                 )
             })
+    }
+
+    /// Says whether anything can be changed here, on every page.
+    fn lock(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let is_read_only = self.cluster.is_read_only();
+        let (icon, label, tooltip) = if is_read_only {
+            let tooltip = "PodSight changes nothing in this cluster. Click to allow it.";
+            (assets::IconName::Lock, "Read-only", tooltip)
+        } else {
+            let tooltip = "PodSight asks before each change. Click to make this read-only.";
+            (assets::IconName::LockOpen, "Changes allowed", tooltip)
+        };
+        Button::new("lock")
+            .ghost()
+            .small()
+            .compact()
+            // Lines the icon up with the name.
+            .ml(rems(-0.5))
+            .icon(icon)
+            .label(label)
+            .tooltip(tooltip)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if is_read_only {
+                    let view = cx.weak_entity();
+                    let when_allowed = move |cx: &mut App| {
+                        view.update(cx, |_, cx| cx.notify()).ok();
+                    };
+                    allow_changes(&this.cluster, when_allowed, window, cx);
+                } else {
+                    this.cluster.set_read_only(true);
+                    cx.notify();
+                }
+            }))
     }
 
     fn sidebar_group(
