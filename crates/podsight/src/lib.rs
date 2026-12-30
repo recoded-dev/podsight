@@ -42,8 +42,12 @@ pub use log::log_filter;
 pub use preferences::{load_settings, settings_file};
 pub use workspaces::Workspaces;
 
+/// The packages in `script` name it too, for the icon and to group the windows.
+pub const APP_ID: &str = "app.podsight.desktop";
+
 /// Call this once, after `gpui_kit::init`.
 pub fn init(cx: &mut gpui_kit::App) {
+    cx.set_app_identity(APP_ID, "PodSight");
     appearance::init(cx);
     menu::init(cx);
 }

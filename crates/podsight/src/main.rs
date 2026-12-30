@@ -1,3 +1,7 @@
+// Otherwise Windows opens a console next to the window. A debug build keeps it,
+// for the log.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use gpui_kit::{AppContext, QuitMode, TaskExt, WindowOptions, component::TitleBar, px, size};
 use podsight::{Icons, Workspaces};
 use podsight_core::{Backend, Contexts};
@@ -21,6 +25,7 @@ fn main() -> Result<(), podsight_core::Error> {
             podsight::init(cx);
             podsight::load_settings(podsight::settings_file(), cx);
             let options = WindowOptions {
+                app_id: Some(podsight::APP_ID.to_owned()),
                 window_min_size: Some(size(px(880.), px(480.))),
                 ..TitleBar::window_options()
             };
