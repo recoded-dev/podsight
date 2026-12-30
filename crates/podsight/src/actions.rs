@@ -31,7 +31,7 @@ impl Actions {
     /// what it can do.
     pub fn of(&self, about: &ResourceRef, cx: &App) -> Vec<Action> {
         let actions = self.kinds.read(cx).actions(&about.kind).iter().copied();
-        actions.filter(|it| *it == Action::Restart).collect()
+        actions.filter(|it| *it != Action::Delete).collect()
     }
 
     /// Adds them to a menu. In a read-only cluster they are there too, so that

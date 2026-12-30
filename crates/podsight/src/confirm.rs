@@ -4,19 +4,20 @@
 use std::{rc::Rc, time::SystemTime};
 
 use gpui_kit::{
-    App, AppContext, Context, IntoElement, ParentElement, Render, SharedString, Styled, Task,
-    Window,
+    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
+    Subscription, Task, Window,
     base::TestSupportExt,
     component::{
         Disableable, StyledExt, WindowExt,
         alert::Alert,
         button::{Button, ButtonVariants},
         dialog::DialogId,
+        input::{InputEvent, InputState, NumberInput},
         notification::Notification,
     },
     div,
     prelude::*,
-    px,
+    px, rems,
 };
 use podsight_core::{Action, Backend, Change, Cluster, Error, ResourceRef, Result, Subject};
 
@@ -24,6 +25,9 @@ use crate::{
     overview::fact,
     text::{text, upper},
 };
+
+/// Kubernetes has no larger numbers for this.
+const MOST_REPLICAS: u32 = i32::MAX.unsigned_abs();
 
 /// Asks whether PodSight may change anything in a cluster.
 pub fn allow_changes(
@@ -61,6 +65,9 @@ pub struct Confirmation {
     action: Action,
     /// What the cluster has right now. Missing while it is asked.
     subject: Option<Subject>,
+    /// How many replicas there should be, if that is the question.
+    replicas: Option<Entity<InputState>>,
+    _typing: Option<Subscription>,
     problem: Option<SharedString>,
     is_sending: bool,
     dialog: Option<DialogId>,
@@ -78,18 +85,34 @@ impl Confirmation {
     ) {
         let title = format!("{} {}?", upper(action.verb()), what(&about));
         let this = cx.new(|cx| {
+            let replicas = (action == Action::Scale).then(|| {
+                cx.new(|cx| {
+                    let state = InputState::new(window, cx)
+                        .min(0.)
+                        .max(MOST_REPLICAS.into());
+                    state.validate(|text, _| text.chars().all(|it| it.is_ascii_digit()))
+                })
+            });
             let mut this = Self {
                 backend,
                 cluster,
                 about,
                 action,
                 subject: None,
+                _typing: replicas.as_ref().map(|replicas| {
+                    cx.subscribe(replicas, |_, _, event, cx| {
+                        if let InputEvent::Change = event {
+                            cx.notify();
+                        }
+                    })
+                }),
+                replicas,
                 problem: None,
                 is_sending: false,
                 dialog: None,
                 _task: Task::ready(()),
             };
-            this.look_up(cx);
+            this.look_up(window, cx);
             this
         });
         let shown = this.clone();
@@ -115,16 +138,19 @@ impl Confirmation {
 
     /// The list on screen can be behind, and a name says nothing about whether
     /// it is still the same one.
-    fn look_up(&mut self, cx: &mut Context<Self>) {
+    fn look_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.subject = None;
         let subject = self
             .backend
             .look_up(&self.cluster, &self.about, self.action);
-        self._task = cx.spawn(async move |this, cx| {
+        self._task = cx.spawn_in(window, async move |this, cx| {
             let subject = subject.await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 match subject {
-                    Ok(subject) => this.subject = Some(subject),
+                    Ok(subject) => {
+                        this.offer(&subject, window, cx);
+                        this.subject = Some(subject);
+                    }
                     // Why the change failed says more than this.
                     Err(error) => {
                         this.problem.get_or_insert_with(|| sentence(&error));
@@ -136,17 +162,42 @@ impl Confirmation {
         });
     }
 
+    /// Starts with the number that there is now.
+    fn offer(&self, subject: &Subject, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(field), Some(now)) = (&self.replicas, subject.replicas()) {
+            field.update(cx, |field, cx| {
+                // Not when the user tries again.
+                if field.value().is_empty() {
+                    field.set_value(now.to_string(), window, cx);
+                    field.focus(window, cx);
+                    field.select_all(window, cx);
+                }
+            });
+        }
+    }
+
+    /// How many replicas there are, and how many the user wants.
+    fn numbers(&self, cx: &App) -> Option<(u32, u32)> {
+        let now = self.subject.as_ref()?.replicas()?;
+        let wanted = self.replicas.as_ref()?.read(cx).value().parse().ok()?;
+        (wanted <= MOST_REPLICAS).then_some((now, wanted))
+    }
+
     /// What to do if the user agrees, once that is clear.
-    fn change(&self) -> Option<Change> {
+    fn change(&self, cx: &App) -> Option<Change> {
         let subject = self.subject.as_ref().filter(|_| !self.is_sending)?;
         match self.action {
             Action::Restart => Some(subject.restart()),
-            Action::Scale | Action::Delete => None,
+            Action::Scale => {
+                let (now, wanted) = self.numbers(cx)?;
+                (now != wanted).then(|| subject.scale(wanted))
+            }
+            Action::Delete => None,
         }
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(change) = self.change() else {
+        let Some(change) = self.change(cx) else {
             return;
         };
         self.is_sending = true;
@@ -165,13 +216,13 @@ impl Confirmation {
         self.is_sending = false;
         match answer {
             Ok(()) => {
-                window.push_notification(Notification::success(self.done()), cx);
+                window.push_notification(Notification::success(self.done(cx)), cx);
                 self.close(window, cx);
             }
             Err(error) => {
                 self.problem = Some(sentence(&error));
                 // Before anyone tries again, see what there is now.
-                self.look_up(cx);
+                self.look_up(window, cx);
             }
         }
         cx.notify();
@@ -187,21 +238,27 @@ impl Confirmation {
     }
 
     /// What will happen.
-    fn explanation(&self) -> &'static str {
+    fn explanation(&self, cx: &App) -> String {
         match self.action {
             Action::Restart => {
                 "Kubernetes replaces its pods with new ones, the same way as for an \
                  update. Nothing else about it changes."
+                    .to_owned()
             }
-            Action::Scale | Action::Delete => "",
+            Action::Scale => scale_explanation(self.numbers(cx), &self.about),
+            Action::Delete => String::new(),
         }
     }
 
-    fn done(&self) -> String {
+    fn done(&self, cx: &App) -> String {
         let what = what(&self.about);
         match self.action {
             Action::Restart => format!("{what} is restarting."),
-            Action::Scale | Action::Delete => what,
+            Action::Scale => {
+                let (_, wanted) = self.numbers(cx).unwrap_or_default();
+                format!("{what} is scaling to {}.", count(wanted, &self.about))
+            }
+            Action::Delete => what,
         }
     }
 
@@ -237,6 +294,46 @@ impl Confirmation {
     }
 }
 
+/// `3 pods`. Kinds that someone added can have replicas of anything.
+fn count(number: u32, about: &ResourceRef) -> String {
+    let noun = if about.kind.is_custom() {
+        "replica"
+    } else {
+        "pod"
+    };
+    let end = if number == 1 { "" } else { "s" };
+    format!("{number} {noun}{end}")
+}
+
+/// What happens when it goes from one number to the other. Saying how many
+/// start or stop shows a zero too many.
+fn scale_explanation(numbers: Option<(u32, u32)>, about: &ResourceRef) -> String {
+    match numbers {
+        None => "Choose how many there should be.".to_owned(),
+        Some((now, wanted)) if now == wanted => {
+            format!("It has {} now. Choose another number.", count(now, about))
+        }
+        Some((now, 0)) => format!(
+            "Kubernetes stops {}. Nothing is left running until you scale it up again.",
+            if now == 1 {
+                "the only one".to_owned()
+            } else {
+                format!("all {}", count(now, about))
+            }
+        ),
+        Some((now, wanted)) if now < wanted => {
+            format!("Kubernetes starts {} more.", wanted - now)
+        }
+        Some((now, wanted)) => {
+            format!(
+                "Kubernetes stops {} of {}.",
+                now - wanted,
+                count(now, about)
+            )
+        }
+    }
+}
+
 /// Such as `Deployment web`.
 fn what(about: &ResourceRef) -> String {
     format!("{} {}", about.kind.name, about.name)
@@ -254,6 +351,7 @@ fn sentence(error: &Error) -> SharedString {
 
 impl Render for Confirmation {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let explanation = self.explanation(cx);
         let is_waiting = self.subject.is_none() && self.problem.is_none();
         let buttons = div()
             .h_flex()
@@ -272,14 +370,28 @@ impl Render for Confirmation {
                     .primary()
                     .label(upper(self.action.verb()))
                     .loading(self.is_sending || is_waiting)
-                    .disabled(self.change().is_none())
+                    .disabled(self.change(cx).is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
             );
         div()
             .v_flex()
             .gap_4()
-            .child(self.explanation())
             .child(self.facts(cx))
+            .children(self.replicas.as_ref().map(|replicas| {
+                let title = upper(count(2, &self.about).trim_start_matches("2 "));
+                let field = NumberInput::new(replicas)
+                    .accessibility_label(title.clone())
+                    .disabled(self.subject.is_none() || self.is_sending);
+                let field = div().id("replicas").w(rems(9.)).child(field);
+                fact(title, field, cx).items_center()
+            }))
+            .child(
+                div()
+                    .id("change-explanation")
+                    .test_support()
+                    .aria_label(explanation.clone())
+                    .child(explanation),
+            )
             .children(self.problem.clone().map(|problem| {
                 div()
                     .id("change-problem")
@@ -288,5 +400,44 @@ impl Render for Confirmation {
                     .child(Alert::error("problem", problem))
             }))
             .child(buttons)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use podsight_core::ResourceKind;
+
+    use super::*;
+
+    #[test]
+    fn says_what_scaling_does() {
+        let deployment = ResourceKind::new("apps", "v1", "deployments", "Deployment", true);
+        let machines = ResourceKind::new("example.com", "v1", "machines", "Machines", true);
+        let explain = |kind: &ResourceKind, now, wanted| {
+            let about = ResourceRef::new(kind.clone(), "shop", "web");
+            scale_explanation(Some((now, wanted)), &about)
+        };
+        for (now, wanted, expected) in [
+            (3, 3, "It has 3 pods now. Choose another number."),
+            (3, 30, "Kubernetes starts 27 more."),
+            (3, 2, "Kubernetes stops 1 of 3 pods."),
+            (0, 1, "Kubernetes starts 1 more."),
+            (
+                3,
+                0,
+                "Kubernetes stops all 3 pods. Nothing is left running until you scale it up again.",
+            ),
+            (
+                1,
+                0,
+                "Kubernetes stops the only one. Nothing is left running until you scale it up again.",
+            ),
+        ] {
+            assert_eq!(explain(&deployment, now, wanted), expected);
+        }
+        assert_eq!(
+            explain(&machines, 2, 1),
+            "Kubernetes stops 1 of 2 replicas."
+        );
     }
 }

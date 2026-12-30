@@ -247,3 +247,46 @@ async fn a_read_only_cluster_shows_what_would_be_possible(cx: &mut TestAppContex
     choose(cx, window, "Restart…");
     assert_eq!(label(cx, window, "change-context"), "shop-production");
 }
+
+#[gpui_kit::test]
+async fn scaling_asks_for_another_number(cx: &mut TestAppContext) {
+    let server = start();
+    let window = open_row_menu(cx, &server, "kind-dev").await;
+    choose(cx, window, "Scale…");
+    let explanation = |cx: &mut TestAppContext| label(cx, window, "change-explanation");
+    assert_eq!(explanation(cx), "It has 3 pods now. Choose another number.");
+    // The same number, or none, is nothing to send.
+    press(cx, window, &["enter", "backspace", "enter"]);
+    assert_eq!(explanation(cx), "Choose how many there should be.");
+    with_window(cx, window, |window, cx| window.input("-0x", cx));
+    cx.run_until_parked();
+    assert!(explanation(cx).starts_with("Kubernetes stops all 3 pods."));
+    close_with(cx, window, "cancel");
+    assert!(server.written().is_empty());
+
+    with_window(cx, window, |window, cx| {
+        window.right_click(("row", 1_usize), cx);
+    });
+    choose(cx, window, "Scale…");
+    // Starts with everything selected.
+    with_window(cx, window, |window, cx| window.input("5", cx));
+    cx.run_until_parked();
+    assert_eq!(explanation(cx), "Kubernetes starts 2 more.");
+    server.refuse_next("409 Conflict", "too many pods");
+    press(cx, window, &["enter"]);
+    let problem = "Kubernetes refused it: too many pods.";
+    wait_for_label(cx, window, "change-problem", problem);
+    // It still says what the user chose.
+    wait_until_ready(cx, window);
+    assert_eq!(explanation(cx), "Kubernetes starts 2 more.");
+    press(cx, window, &["enter"]);
+    wait_until_closed(cx, window);
+
+    let written = server.written();
+    assert_eq!(written.len(), 2, "{written:?}");
+    assert_eq!(
+        written[1].path,
+        "/apis/apps/v1/namespaces/shop/deployments/web/scale"
+    );
+    assert!(written[1].body.contains(r#""spec":{"replicas":5}"#));
+}
