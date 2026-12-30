@@ -7,6 +7,7 @@ mod change;
 mod content;
 mod contexts;
 mod details;
+mod edit;
 mod error;
 mod events;
 mod explain;
@@ -36,6 +37,7 @@ pub use contexts::{ClusterContext, Contexts};
 pub use details::{
     Container, ContainerRole, ContainerState, Exit, ImageId, Limits, PodCondition, PodDetails,
 };
+pub use edit::{Edit, Review};
 pub use error::{Error, Result};
 pub use events::{PodEvent, newest_first};
 pub use explain::{Explanation, explain};

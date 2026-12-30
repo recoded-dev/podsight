@@ -57,6 +57,17 @@ pub enum Error {
     ReadOnly,
     #[error("it does not exist anymore")]
     Gone,
+    #[error("someone else changed it in the meantime")]
+    ChangedMeanwhile,
+    #[error("this is not valid YAML{}", at_line(*.line))]
+    InvalidYaml { line: Option<u64> },
+    #[error("the {0} can't be changed. To Kubernetes, that would be another resource.")]
+    Fixed(&'static str),
+    #[error(
+        "PodSight can't tell which hidden value belongs to {0}. Choose \"Show values\" and \
+         check it."
+    )]
+    HiddenValue(String),
     #[error("it was deleted, and another one with the same name took its place")]
     Replaced,
     /// In Kubernetes' own words.

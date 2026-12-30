@@ -19,20 +19,22 @@ use kube::{
 };
 
 use crate::{
-    Cluster, Error, ResourceKind, ResourceRef, Result,
+    Cluster, Edit, Error, Manifest, ResourceKind, ResourceRef, Result,
+    edit::Original,
     pods::age,
     resources::time,
     warnings::{autoscalers, warnings},
 };
 
 /// Who made a change, for Kubernetes' own records.
-const MANAGER: &str = "podsight";
+pub(crate) const MANAGER: &str = "podsight";
 
 /// What the user can do with a resource, in the order of a menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Action {
     Restart,
     Scale,
+    Edit,
     Delete,
 }
 
@@ -42,6 +44,7 @@ impl Action {
         match self {
             Self::Restart => "restart",
             Self::Scale => "scale",
+            Self::Edit => "edit",
             Self::Delete => "delete",
         }
     }
@@ -63,6 +66,7 @@ pub struct Subject {
     /// Another resource can get the same name later, but never this.
     uid: String,
     created: Option<SystemTime>,
+    original: Original,
     owner: Option<String>,
     warnings: Vec<String>,
     replicas: Option<u32>,
@@ -75,6 +79,23 @@ impl Subject {
 
     pub fn about(&self) -> &ResourceRef {
         &self.about
+    }
+
+    pub(crate) fn cluster(&self) -> &Cluster {
+        &self.cluster
+    }
+
+    pub(crate) fn uid(&self) -> &str {
+        &self.uid
+    }
+
+    pub(crate) fn original(&self) -> &Original {
+        &self.original
+    }
+
+    /// How Kubernetes stores it.
+    pub fn manifest(&self) -> Manifest {
+        self.original.manifest()
     }
 
     pub fn age(&self, now: SystemTime) -> Option<String> {
@@ -105,6 +126,16 @@ impl Subject {
         self.change(What::Scale { replicas })
     }
 
+    /// `text` is what the user made of the YAML.
+    pub fn edit(&self, text: &str) -> Result<Edit> {
+        Edit::new(self, text)
+    }
+
+    /// Puts the hidden values in what the user has so far.
+    pub fn reveal(&self, text: &str) -> Result<String> {
+        self.original.reveal(text)
+    }
+
     pub fn delete(&self) -> Change {
         self.change(What::Delete)
     }
@@ -126,7 +157,11 @@ pub struct Change {
 
 enum What {
     Restart,
-    Scale { replicas: u32 },
+    Scale {
+        replicas: u32,
+    },
+    /// With what there was when the user agreed.
+    Edit(Box<(Edit, Value)>),
     Delete,
 }
 
@@ -135,12 +170,18 @@ impl What {
         match self {
             Self::Restart => Action::Restart,
             Self::Scale { .. } => Action::Scale,
+            Self::Edit(_) => Action::Edit,
             Self::Delete => Action::Delete,
         }
     }
 }
 
 impl Change {
+    pub(crate) fn edit(edit: Edit, now: Value) -> Self {
+        let subject = edit.subject().clone();
+        subject.change(What::Edit(Box::new((edit, now))))
+    }
+
     /// Only call this when the user has seen the context, the namespace and the
     /// resource, and agreed.
     pub fn confirm(self) -> Confirmed {
@@ -199,6 +240,7 @@ impl Confirmed {
                 let patch = Patch::Merge(patch);
                 resources.patch_subresource("scale", &about.name, &params, &patch)
             }
+            What::Edit(edit) => return edit.0.apply(&edit.1).await,
             What::Delete => {
                 let params = DeleteParams {
                     // What it made goes too, but doesn't have to be gone first.
@@ -227,24 +269,13 @@ pub(crate) async fn look_up(
     about: &ResourceRef,
     action: Action,
 ) -> Result<Subject> {
-    let resources = resources(about);
-    let get = async |request: Result<_, kube::core::request::Error>| -> Result<Value> {
-        let request = request.map_err(kube::Error::BuildRequest)?;
-        let answer = cluster.client().request_text(request).await;
-        let text = answer.map_err(|error| match Error::from(error) {
-            error if error.is_status(404) => Error::Gone,
-            error if error.is_status(403) => Error::Forbidden(about.action()),
-            error => error,
-        })?;
-        serde_json::from_str(&text).map_err(|_| Error::UnknownAnswer)
-    };
-    let object = get(resources.get(&about.name, &GetParams::default()));
+    let object = get(cluster, about, None);
     let scale = async {
         if action != Action::Scale {
             return Ok(None);
         }
         // Every kind has its own place for the number, except here.
-        let scale = get(resources.get_subresource("scale", &about.name)).await?;
+        let scale = get(cluster, about, Some("scale")).await?;
         let replicas = scale.pointer("/spec/replicas").and_then(Value::as_u64);
         // Kubernetes leaves out a zero.
         let replicas = u32::try_from(replicas.unwrap_or(0));
@@ -252,9 +283,8 @@ pub(crate) async fn look_up(
     };
     let autoscalers = async {
         let autoscalers = autoscalers(about).filter(|_| action == Action::Scale)?;
-        let list = self::resources(&autoscalers).list(&ListParams::default());
         // It is only for a warning, and not everyone may see them.
-        get(list).await.ok()
+        get(cluster, &autoscalers, None).await.ok()
     };
     let (object, replicas, autoscalers) = join3(object, scale, autoscalers).await;
     let (object, replicas) = (object?, replicas?);
@@ -267,15 +297,40 @@ pub(crate) async fn look_up(
         autoscalers.as_ref(),
     );
     let metadata = |field: &str| object.get("metadata")?.get(field)?.as_str();
+    let uid = metadata("uid").ok_or(Error::UnknownAnswer)?.to_owned();
+    let created = metadata("creationTimestamp").and_then(time);
     Ok(Subject {
         cluster: cluster.clone(),
         about: about.clone(),
-        uid: metadata("uid").ok_or(Error::UnknownAnswer)?.to_owned(),
-        created: metadata("creationTimestamp").and_then(time),
+        uid,
+        created,
+        original: Original::new(object, about.kind.key() == "secrets"),
         owner,
         warnings,
         replicas,
     })
+}
+
+/// Asks for a resource, or for one part of it. Without a name, it is a list.
+pub(crate) async fn get(
+    cluster: &Cluster,
+    about: &ResourceRef,
+    part: Option<&str>,
+) -> Result<Value> {
+    let resources = resources(about);
+    let request = match part {
+        Some(part) => resources.get_subresource(part, &about.name),
+        None if about.name.is_empty() => resources.list(&ListParams::default()),
+        None => resources.get(&about.name, &GetParams::default()),
+    };
+    let request = request.map_err(kube::Error::BuildRequest)?;
+    let answer = cluster.client().request_text(request).await;
+    let text = answer.map_err(|error| match Error::from(error) {
+        error if error.is_status(404) => Error::Gone,
+        error if error.is_status(403) => Error::Forbidden(about.action()),
+        error => error,
+    })?;
+    serde_json::from_str(&text).map_err(|_| Error::UnknownAnswer)
 }
 
 fn owner(object: &Value) -> Option<String> {
@@ -285,7 +340,7 @@ fn owner(object: &Value) -> Option<String> {
     Some(format!("{kind} {name}"))
 }
 
-fn resources(about: &ResourceRef) -> Request {
+pub(crate) fn resources(about: &ResourceRef) -> Request {
     Request::new(DynamicObject::url_path(
         &about.kind.api(),
         about.namespace(),

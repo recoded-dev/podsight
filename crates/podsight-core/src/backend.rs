@@ -20,9 +20,10 @@ use tokio::{
 use kube::Client;
 
 use crate::{
-    Action, Confirmed, Contexts, Error, FoundKind, LogSource, LogStream, Manifest, PodDetails,
-    PodEvent, PodFilter, PodUsage, PodWatch, ResourceDetails, ResourceKind, ResourceRef,
-    ResourceRow, Result, Subject, Watch, change, kinds, logs, shell_path::ShellPath, usage, watch,
+    Action, Confirmed, Contexts, Edit, Error, FoundKind, LogSource, LogStream, Manifest,
+    PodDetails, PodEvent, PodFilter, PodUsage, PodWatch, ResourceDetails, ResourceKind,
+    ResourceRef, ResourceRow, Result, Review, Subject, Watch, change, kinds, logs,
+    shell_path::ShellPath, usage, watch,
 };
 
 /// How long each step of a connection may take.
@@ -255,6 +256,15 @@ impl Backend {
         self.spawn(async move {
             let subject = timeout(limit, change::look_up(&cluster, &about, action)).await;
             subject.unwrap_or(Err(Error::ServerTimeout(limit)))
+        })
+    }
+
+    /// Finds out what a cluster would make of an edit, without storing it.
+    pub fn try_out(&self, edit: &Edit) -> BackendTask<Review> {
+        let (edit, limit) = (edit.clone(), self.list_limit(edit.subject().cluster()));
+        self.spawn(async move {
+            let review = timeout(limit, edit.try_out()).await;
+            review.unwrap_or(Err(Error::ServerTimeout(limit)))
         })
     }
 

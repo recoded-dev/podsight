@@ -57,6 +57,15 @@ Backend::look_up ──► Subject ──► Change ──► Confirmed ──�
 
 `look_up` asks for the resource again instead of using what is on screen, which can be out of date. A `Subject` holds its connection and the `uid` of the resource, so a change can't reach another cluster or another resource with the same name. A connection starts read-only unless its context starts with `kind-`, and refuses changes by itself.
 
+Editing has one step more, because only the cluster knows what comes of it: defaults are filled in, and rules can refuse it.
+
+```text
+Subject ──► Edit ──► Backend::try_out ──► Review ──► Change
+ the YAML   what the user wrote           the lines that would change
+```
+
+`try_out` sends the same request as the change itself, with `dryRun=All`, which makes Kubernetes check everything and store nothing. `edit.rs` merges what the user changed into the newest version, field by field, so that it never undoes what someone else did elsewhere in the resource. Values that can be passwords are hidden in the text. They are put back by their name, and refused rather than guessed if that isn't certain. Kubernetes quotes values in its errors, so they are hidden there as well.
+
 A change that got no answer may have been made. `Error::of_change` tells that apart from one that never arrived.
 
 ## Window

@@ -198,6 +198,8 @@ impl Confirmation {
                 let (now, wanted) = self.numbers(cx)?;
                 (now != wanted).then(|| subject.scale(wanted))
             }
+            // Not offered yet.
+            Action::Edit => None,
             Action::Delete => {
                 let typed = self.field.as_ref().map(|field| field.read(cx).value());
                 let is_sure = typed.is_none_or(|typed| typed == self.about.name.as_str());
@@ -256,6 +258,7 @@ impl Confirmation {
                     .to_owned()
             }
             Action::Scale => scale_explanation(self.numbers(cx), &self.about),
+            Action::Edit => String::new(),
             Action::Delete => {
                 let owner = self.subject.as_ref().and_then(Subject::owner);
                 delete_explanation(&self.about, owner)
@@ -271,6 +274,7 @@ impl Confirmation {
                 let (_, wanted) = self.numbers(cx).unwrap_or_default();
                 format!("{what} is scaling to {}.", count(wanted, &self.about))
             }
+            Action::Edit => format!("{what} has changed."),
             Action::Delete => format!("{what} is being deleted."),
         }
     }
@@ -336,7 +340,7 @@ enum Field {
 impl Field {
     fn of(action: Action, about: &ResourceRef) -> Option<Self> {
         match action {
-            Action::Restart => None,
+            Action::Restart | Action::Edit => None,
             Action::Scale => Some(Self::Replicas),
             Action::Delete => takes_much_along(&about.kind).then_some(Self::Name),
         }

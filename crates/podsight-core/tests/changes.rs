@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use fake_cluster::{FakeCluster, RUNNING, Written};
 use podsight_core::{
-    Action, Backend, Change, Cluster, Error, ResourceKind, ResourceRef, Result, Subject,
+    Action, Backend, Change, Cluster, Error, ResourceKind, ResourceRef, Result, Review, Subject,
 };
 use support::{connect, wait};
 
@@ -175,4 +175,142 @@ fn says_why_it_failed_and_never_tries_again() {
     let result = send(&backend, web.restart());
     assert!(matches!(result, Err(Error::MaybeChanged)), "{result:?}");
     assert_eq!(server.written().len(), before + 1);
+}
+
+const PASSWORD: &str =
+    r#""spec":{"replicas":3,"template":{"env":[{"name":"PASSWORD","value":"hunter2"}]}}"#;
+
+fn try_out(backend: &Backend, web: &Subject, text: &str) -> Result<Review> {
+    wait(backend.try_out(&web.edit(text)?))
+}
+
+#[test]
+fn an_edit_is_tried_out_before_it_is_made() {
+    let (server, backend, cluster) = start();
+    let web = look_up(&backend, &cluster, &web(), Action::Edit);
+    let text = web.manifest().yaml(false).to_owned();
+    let review = try_out(&backend, &web, &text).expect("valid");
+    assert!(!review.changes_something());
+    assert_eq!(review.patch(false), "");
+
+    let text = text.replace("replicas: 3", "replicas: 4");
+    let review = try_out(&backend, &web, &text).expect("valid");
+    assert!(review.changes_something() && !review.has_other_changes());
+    let patch = review.patch(false);
+    assert!(
+        patch.starts_with("--- web.yaml\n+++ web.yaml\n@@ "),
+        "{patch}"
+    );
+    assert!(
+        patch.contains("\n-  replicas: 3\n+  replicas: 4\n"),
+        "{patch}"
+    );
+    assert!(server.written().is_empty(), "a trial changes nothing");
+
+    send(&backend, review.change()).expect("changed");
+    let Written {
+        method,
+        path,
+        query,
+        body,
+    } = only(&server);
+    assert_eq!((&*method, &*path), ("PUT", WEB));
+    assert_eq!(query, "&fieldManager=podsight&fieldValidation=Strict");
+    assert!(body.contains(r#""replicas":4"#), "{body}");
+    assert!(body.contains(r#""uid":"uid-of-web""#), "{body}");
+}
+
+#[test]
+fn an_edit_keeps_what_others_did() {
+    let (server, backend, cluster) = start();
+    let web = look_up(&backend, &cluster, &web(), Action::Edit);
+    let text = web
+        .manifest()
+        .yaml(false)
+        .replace("replicas: 3", "replicas: 4");
+    let review = try_out(&backend, &web, &text).expect("valid");
+
+    let put = |spec: &str| {
+        let spec = format!(r#""spec":{spec},"status":{{"replicas":1}}"#);
+        server.put_object("deployments", "shop", "web", r#""web""#, "", &spec);
+    };
+    // Only its status is new, which happens all the time.
+    put(r#"{"replicas":3}"#);
+    send(&backend, review.change()).expect("changed");
+    assert_eq!(server.written().len(), 1);
+
+    put(r#"{"replicas":3,"paused":true}"#);
+    let result = send(&backend, review.change());
+    assert!(matches!(result, Err(Error::ChangedMeanwhile)), "{result:?}");
+    assert_eq!(server.written().len(), 1, "the user hasn't seen this");
+    let review = try_out(&backend, &web, &text).expect("valid");
+    assert!(review.has_other_changes());
+    send(&backend, review.change()).expect("changed");
+    let written = server.written().pop().expect("the second one");
+    assert!(
+        written.body.contains(r#""paused":true"#) && written.body.contains(r#""replicas":4"#),
+        "{written:?}"
+    );
+}
+
+#[test]
+fn an_edit_never_shows_hidden_values() {
+    let (server, backend, cluster) = start();
+    server.put_object("deployments", "shop", "web", r#""web""#, "", PASSWORD);
+    let web = look_up(&backend, &cluster, &web(), Action::Edit);
+    assert!(!format!("{web:?}").contains("hunter2"));
+    let text = web.manifest().yaml(false).to_owned();
+    assert!(!text.contains("hunter2"), "{text}");
+
+    let review = try_out(&backend, &web, &text.replace("replicas: 3", "replicas: 4"));
+    let review = review.expect("valid");
+    assert!(!review.patch(false).contains("new value"));
+    send(&backend, review.change()).expect("changed");
+    assert!(only(&server).body.contains("hunter2"), "it kept its value");
+
+    let text = text.replace("••••••••", "swordfish");
+    let review = try_out(&backend, &web, &text).expect("valid");
+    let patch = review.patch(false);
+    assert!(patch.contains("•••••••• (new value)"), "{patch}");
+    for hidden in ["hunter2", "swordfish"] {
+        assert!(!patch.contains(hidden), "{patch}");
+        assert!(review.patch(true).contains(hidden));
+    }
+
+    let message = "Invalid value: \"swordfish\": was hunter2\n  Value: \"part of it\"";
+    server.refuse_next("422 Unprocessable Entity", &message.replace('\n', "\\n"));
+    let error = try_out(&backend, &web, &text).err().expect("refused");
+    assert_eq!(
+        error.to_string(),
+        "Kubernetes refused it: Invalid value: \"••••••••\": was ••••••••"
+    );
+}
+
+#[test]
+fn an_edit_is_only_for_the_one_that_was_there() {
+    let (server, backend, cluster) = start();
+    let web = look_up(&backend, &cluster, &web(), Action::Edit);
+    let text = web
+        .manifest()
+        .yaml(false)
+        .replace("replicas: 3", "replicas: 4");
+    let review = try_out(&backend, &web, &text).expect("valid");
+    cluster.set_read_only(true);
+    let result = send(&backend, review.change());
+    assert!(matches!(result, Err(Error::ReadOnly)), "{result:?}");
+    let result = try_out(&backend, &web, &text).err();
+    assert!(matches!(result, Some(Error::ReadOnly)), "{result:?}");
+    cluster.set_read_only(false);
+
+    server.hang_up_next();
+    let result = try_out(&backend, &web, &text).err();
+    assert!(matches!(result, Some(Error::Unreachable)), "{result:?}");
+    server.hang_up_next();
+    let result = send(&backend, review.change());
+    assert!(matches!(result, Err(Error::MaybeChanged)), "{result:?}");
+    assert_eq!(server.written().len(), 1, "it never tries again");
+
+    send(&backend, web.delete()).expect("deleted");
+    let result = send(&backend, review.change());
+    assert!(matches!(result, Err(Error::Gone)), "{result:?}");
 }

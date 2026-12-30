@@ -5879,6 +5879,7 @@ dependencies = [
  "k8s-openapi",
  "kube",
  "serde-saphyr 2.2.0",
+ "similar",
  "thiserror 2.0.27",
  "tokio",
  "tracing",

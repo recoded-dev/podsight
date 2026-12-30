@@ -499,6 +499,11 @@ impl FakeCluster {
 /// A kind, and the namespace and name of one resource.
 type Place = (Kind, (String, String));
 
+fn version_in(object: &str) -> &str {
+    let version = object.split_once(r#""resourceVersion":""#);
+    version.map_or("", |(_, rest)| rest.split('"').next().unwrap_or_default())
+}
+
 fn failure(status: &'static str, message: &str) -> (&'static str, String) {
     let code = &status[..3];
     let message = message.replace('"', "\\\"");
@@ -594,6 +599,29 @@ impl State {
                     "200 OK",
                     r#"{"kind":"Status","status":"Success"}"#.to_owned(),
                 )
+            }
+            "PUT" => {
+                let (body, now) = (&request.body, self.text_of(&place));
+                if version_in(body) != version_in(&now) {
+                    return failure("409 Conflict", "the object has been modified");
+                }
+                if is_trial {
+                    return ("200 OK", body.clone());
+                }
+                let new = format!(r#""resourceVersion":"{}""#, self.version + 1);
+                let old = format!(r#""resourceVersion":"{}""#, version_in(body));
+                let body = body.replacen(&old, &new, 1);
+                if let Kind::Other(at) = kind {
+                    let object = self.kinds[at].objects.get_mut(&place.1);
+                    let object = object.expect("it was found");
+                    object.full.clone_from(&body);
+                    let object = object.clone();
+                    self.record_object(kind, "MODIFIED", &namespace, &name, object);
+                } else {
+                    self.pods.insert(place.1, body.clone());
+                    self.record(kind, "MODIFIED", &namespace, &name, &body);
+                }
+                ("200 OK", body)
             }
             _ => ("200 OK", self.text_of(&place)),
         }

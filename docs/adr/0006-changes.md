@@ -18,8 +18,11 @@ A dialog alone doesn't prevent these. Someone can forget it when adding the next
 
 **Once.** kube-rs repeats requests by itself when a server is busy. We turned that off, for reading too, because both use one connection and a second one could make the user sign in twice. If the answer to a change doesn't arrive, PodSight says that it doesn't know whether the change was made.
 
+**Edits are tried out first.** An edited resource goes to the cluster with `dryRun=All`, and the user agrees to the difference between what is there and what the cluster would store. That is a request to write, but it stores nothing, so it doesn't need a confirmation. A read-only cluster refuses it all the same. Right before the change, PodSight looks again: if anything but the status is different by then, the user gets to see the new difference first. If Kubernetes answers that the resource changed at the very same moment, it certainly did nothing, so only then PodSight tries again by itself.
+
 ## Consequences
 
+- A cluster can have an add-on that checks changes and can't handle trial runs. Kubernetes refuses the trial then, and such a resource can't be edited in PodSight.
 - A new kind of change needs a function on `Subject`, and gets the rest for free.
 - Rust can't tell whether `Change::confirm` was called by a dialog. Only `confirm.rs` in the UI may do that, and UI tests check for every kind of change that nothing is sent before the user agrees.
 - A name that starts with `kind-` is only a name. Someone can give it to any cluster. Changes still need confirmation there.
