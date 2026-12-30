@@ -19,6 +19,7 @@ fn main() -> Result<(), podsight_core::Error> {
         .run(move |cx| {
             gpui_kit::init(cx);
             podsight::init(cx);
+            podsight::load_settings(podsight::settings_file(), cx);
             let options = WindowOptions {
                 window_min_size: Some(size(px(880.), px(480.))),
                 ..TitleBar::window_options()

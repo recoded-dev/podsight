@@ -6,17 +6,19 @@ use std::{
 };
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    Anchor, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     MouseButton, MouseDownEvent, ParentElement, Pixels, Render, Role, SharedString, Styled,
     Subscription, Task, Window,
     base::TestSupportExt,
     canvas,
     component::{
-        ActiveTheme, Icon, IconName, Sizable, StyledExt,
+        ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
         alert::Alert,
-        button::Button,
+        button::{Button, ButtonVariants},
+        checkbox::Checkbox,
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
+        popover::Popover,
         resizable::{ResizableState, h_resizable, resizable_panel},
         table::{DataTable, TableEvent, TableState},
     },
@@ -25,8 +27,8 @@ use gpui_kit::{
     px, rems,
 };
 use podsight_core::{
-    Backend, Cluster, PodRow, PodUsage, ResourceKind, ResourceRef, Watch, WatchState, WatchedList,
-    totals,
+    Backend, Cluster, ListSettings, PodRow, PodUsage, ResourceKind, ResourceRef, Watch, WatchState,
+    WatchedList, totals,
 };
 
 use crate::{
@@ -34,7 +36,8 @@ use crate::{
     item::Item,
     kinds::Kinds,
     namespace_picker::NamespacePicker,
-    resource_table::{Clicked, Grouping, ResourceTable, Sorted},
+    preferences::{list_settings, remember_list},
+    resource_table::{Clicked, ResourceTable, Sorted},
     text::upper,
 };
 
@@ -58,7 +61,6 @@ pub struct ListView {
     /// The table row selected last, to know which way the selection moves.
     selected_row: usize,
     table: Entity<TableState<ResourceTable>>,
-    has_resized_columns: bool,
     /// The item in the panel next to the list.
     details: Option<Details>,
     /// The item that the last press of the mouse was on. Pressing again right
@@ -113,8 +115,9 @@ impl ListView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let settings = list_settings(&kind, cx);
         let table = cx.new(|cx| {
-            TableState::new(ResourceTable::new(kind.clone()), window, cx)
+            TableState::new(ResourceTable::new(kind.clone(), settings), window, cx)
                 .loop_selection(false)
                 .col_movable(false)
                 .col_selectable(false)
@@ -134,10 +137,8 @@ impl ListView {
                 window,
                 |this, table, event: &TableEvent, window, cx| match event {
                     TableEvent::ColumnWidthsChanged(widths) if this.details.is_none() => {
-                        this.has_resized_columns = true;
-                        table.update(cx, |table, _| {
-                            table.delegate_mut().widths = Some(widths.clone());
-                        });
+                        table.update(cx, |table, _| table.delegate_mut().resize(widths));
+                        this.remember(cx, |saved, now| saved.widths = now.widths);
                     }
                     TableEvent::SelectRow(row) => {
                         this.skip_heading(*row, cx);
@@ -162,11 +163,11 @@ impl ListView {
             }),
             cx.subscribe(&table, |this, _, _: &Sorted, cx| {
                 this.update_table(cx, |_| {});
+                this.remember(cx, |saved, now| saved.sort = now.sort);
             }),
             cx.observe_window_bounds(window, |this, _, cx| {
-                let is_held = this.table.read(cx).delegate().widths.is_some();
-                if is_held && !this.has_resized_columns {
-                    this.update_table(cx, |table| table.widths = None);
+                if this.table.read(cx).delegate().is_held() {
+                    this.update_table(cx, ResourceTable::release_widths);
                 }
             }),
         ];
@@ -182,7 +183,6 @@ impl ListView {
             filter,
             selected_row: 0,
             table,
-            has_resized_columns: false,
             details: None,
             clicked: None,
             panels: cx.new(|_| ResizableState::default()),
@@ -263,7 +263,7 @@ impl ListView {
     /// ones that were already on screen stay.
     pub fn watch_chosen(&mut self, cx: &mut Context<Self>) {
         let chosen = self.namespaces.read(cx).chosen(cx);
-        let has_one = chosen.len() == 1;
+        let has_many = chosen.len() != 1;
         let places: Vec<_> = if chosen.is_empty() || !self.kind.is_namespaced {
             vec![None]
         } else {
@@ -272,15 +272,7 @@ impl ListView {
         if places.iter().eq(self.watched.keys()) {
             return;
         }
-        // The heading would only repeat the one namespace.
-        if has_one {
-            self.update_table(cx, |table| {
-                if table.grouping() == Grouping::Namespace {
-                    let usual = table.groupings(false)[0];
-                    table.set_grouping(usual);
-                }
-            });
-        }
+        self.update_table(cx, |table| table.has_many_namespaces = has_many);
         self.watched.retain(|place, _| places.contains(place));
         for place in places {
             if !self.watched.contains_key(&place) {
@@ -418,15 +410,31 @@ impl ListView {
         cx.notify();
     }
 
+    /// Remembers one part of how the list looks, for the next time.
+    fn remember(&self, cx: &mut App, change: impl FnOnce(&mut ListSettings, ListSettings)) {
+        let now = self.table.read(cx).delegate().settings().clone();
+        remember_list(&self.kind, cx, |saved| change(saved, now));
+    }
+
+    fn change_columns(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut ResourceTable)) {
+        self.update_table(cx, change);
+        self.remember(cx, |saved, now| {
+            saved.hidden = now.hidden;
+            saved.widths = now.widths;
+            // Hiding the column that it was sorted by changes that too.
+            saved.sort = now.sort;
+        });
+    }
+
     /// The name column fills the space that the others leave. If it still did
     /// that while the user makes another column wider, the name would shrink
     /// and the divider would stay in its place, instead of following the
     /// pointer. So from the first press on, every column keeps its width.
     fn hold_column_widths(&mut self, cx: &mut Context<Self>) {
         let table = self.table.read(cx);
-        if table.delegate().widths.is_none() && !table.delegate().is_compact {
+        if !table.delegate().is_held() && !table.delegate().is_compact {
             let widths = (0..).map_while(|column| table.col_width(column)).collect();
-            self.update_table(cx, |table| table.widths = Some(widths));
+            self.update_table(cx, |table| table.hold_widths(widths));
         }
     }
 
@@ -576,8 +584,8 @@ impl ListView {
             shown if shown < total => format!("{shown} of {total}"),
             _ => total.to_string(),
         });
-        let has_many_namespaces = self.namespaces.read(cx).chosen(cx).len() != 1;
-        let groupings = table.groupings(has_many_namespaces);
+        let groupings = table.groupings();
+        let columns = self.column_choice(cx);
         let this = cx.weak_entity();
         div()
             .h_flex()
@@ -611,6 +619,9 @@ impl ListView {
                                 .on_click(move |_, _, cx| {
                                     this.update(cx, |this, cx| {
                                         this.update_table(cx, |table| table.set_grouping(option));
+                                        this.remember(cx, |saved, now| {
+                                            saved.group_by = now.group_by;
+                                        });
                                     })
                                     .ok();
                                 });
@@ -618,6 +629,7 @@ impl ListView {
                         })
                     })
             }))
+            .child(columns)
             .child(
                 // Gives way first when the window is narrow.
                 div().w(rems(14.)).min_w(rems(8.)).child(
@@ -628,6 +640,58 @@ impl ListView {
                         .prefix(Icon::new(IconName::Search).small()),
                 ),
             )
+    }
+
+    /// Stays open, to hide more than one.
+    fn column_choice(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let table = self.table.read(cx).delegate();
+        let choices = table.choices();
+        let has_changed = table.has_changed_columns();
+        let this = cx.weak_entity();
+        Popover::new("columns")
+            .anchor(Anchor::TopRight)
+            .trigger(
+                Button::new("choose-columns")
+                    .outline()
+                    .small()
+                    .icon(IconName::Settings2)
+                    .accessibility_label("Columns")
+                    .tooltip("Choose columns"),
+            )
+            .content(move |_, _, _| {
+                let boxes = choices
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (title, is_shown))| {
+                        let (this, title) = (this.clone(), title.clone());
+                        Checkbox::new(("column", index))
+                            .label(title.clone())
+                            .checked(*is_shown)
+                            .on_click(move |is_shown, _, cx| {
+                                this.update(cx, |this, cx| {
+                                    this.change_columns(cx, |table| {
+                                        table.show_column(&title, *is_shown);
+                                    });
+                                })
+                                .ok();
+                            })
+                    });
+                let this = this.clone();
+                div().v_flex().gap_2().children(boxes).child(
+                    Button::new("reset-columns")
+                        .ghost()
+                        .small()
+                        .label("Reset columns")
+                        .tooltip("Show all columns, with their usual widths")
+                        .disabled(!has_changed)
+                        .on_click(move |_, _, cx| {
+                            this.update(cx, |this, cx| {
+                                this.change_columns(cx, ResourceTable::reset_columns);
+                            })
+                            .ok();
+                        }),
+                )
+            })
     }
 
     /// Says what is wrong, and whether the items on screen can be trusted.

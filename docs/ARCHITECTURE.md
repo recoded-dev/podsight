@@ -66,6 +66,8 @@ A `Workspace` shows either `ClusterPicker` or the `ClusterView` of the connected
 
 The page with namespaces is a `ListView` like the others, that also follows all pods and what they use. `totals` in `podsight-core` adds them up. If the user may not see all pods, the names are still there.
 
+`Settings` in the core is what PodSight remembers about lists: hidden columns, widths, the order and Group by, for each kind. `preferences.rs` in the UI keeps them for the whole app and saves them in the background after a change. A `ResourceTable` starts with a copy, and `ListView` hands back the one part that the user changed, so lists in other workspaces don't move under anyone's hands. [ADR 5](adr/0005-settings-file.md) says what may be in the file.
+
 `Palette` gets a list of everything that it can go to when it opens, from the workspace in front: a `Choice` has a name and a `Place`. It closes and reports the chosen place, and `Workspaces` passes it down to who can go there. It only knows the items of pages that were opened, because asking the cluster for every kind would load all of it.
 
 `DetailsPane` is what the panel and the tabs hold. It keeps the details behind and ahead of the ones on screen, like a tab of a browser, and draws the arrows and the path. A few steps in each direction stay loaded, with their watches. Those further away only remember what they were about and which page was open.

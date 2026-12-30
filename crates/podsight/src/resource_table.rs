@@ -19,7 +19,7 @@ use gpui_kit::{
     px, rems,
 };
 use podsight_core::{
-    Health, PodRow, PodUsage, ResourceKind, ResourceRef, TableColumn, Totals, Usage,
+    Health, ListSettings, PodRow, PodUsage, ResourceKind, ResourceRef, TableColumn, Totals, Usage,
 };
 
 use crate::{
@@ -40,6 +40,8 @@ pub enum Grouping {
 }
 
 impl Grouping {
+    const ALL: [Self; 4] = [Self::Health, Self::Namespace, Self::Node, Self::None];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Health => "Health",
@@ -245,25 +247,27 @@ pub struct ResourceTable {
     pub usage_problem: Option<SharedString>,
     /// The items as shown: filtered, and grouped under headings.
     rows: Vec<Row>,
-    grouping: Grouping,
+    /// What the user chose, also before.
+    settings: ListSettings,
+    /// The one in the settings, if the list has that column.
     sort: Option<Sort>,
+    /// In one namespace, a heading would only repeat its name.
+    pub has_many_namespaces: bool,
     filter: SharedString,
     /// The moment that ages and health are shown for.
     now: SystemTime,
     pub is_loading: bool,
     pub empty_message: SharedString,
-    /// The width of every column. Until this is set, the name fills the space
-    /// that the others leave. Every update asks for the columns again, which
-    /// would otherwise undo what the user did.
-    pub widths: Option<Vec<Pixels>>,
+    /// The width of every column that is shown. Until this is set, one column
+    /// fills the space that the others leave.
+    held: Option<Vec<Pixels>>,
     /// Only shows what matters most, next to the details of an item.
     pub is_compact: bool,
 }
 
 impl ResourceTable {
-    pub fn new(kind: ResourceKind) -> Self {
-        let has_health = kind.has_health() || kind == ResourceKind::namespace();
-        Self {
+    pub fn new(kind: ResourceKind, settings: ListSettings) -> Self {
+        let mut this = Self {
             items: Vec::new(),
             columns: if kind == ResourceKind::pod() {
                 Columns::of_pods()
@@ -277,19 +281,34 @@ impl ResourceTable {
             pods_problem: None,
             usage_problem: None,
             rows: Vec::new(),
-            grouping: if has_health {
-                Grouping::Health
-            } else {
-                Grouping::None
-            },
+            settings,
             sort: None,
+            has_many_namespaces: true,
             filter: SharedString::default(),
             now: SystemTime::now(),
             is_loading: true,
             empty_message: SharedString::default(),
-            widths: None,
+            held: None,
             is_compact: false,
-        }
+        };
+        this.sort = this.remembered_sort();
+        this
+    }
+
+    pub fn settings(&self) -> &ListSettings {
+        &self.settings
+    }
+
+    fn remembered_sort(&self) -> Option<Sort> {
+        let (title, is_descending) = self.settings.sort.as_ref()?;
+        let mut columns = self.columns.all.iter();
+        let column = columns.find(|column| *column.title == **title)?;
+        let direction = if *is_descending {
+            ColumnSort::Descending
+        } else {
+            ColumnSort::Ascending
+        };
+        Some((column.field, direction))
     }
 
     // Call [`TableState::refresh`] after each of these setters.
@@ -301,10 +320,8 @@ impl ResourceTable {
         {
             self.described = row.columns.clone();
             self.columns = Columns::of(&self.kind, &row.columns, &items);
-            self.widths = None;
-            self.sort = self
-                .sort
-                .filter(|(field, _)| !matches!(field, Field::Cell(_)));
+            self.held = None;
+            self.sort = self.remembered_sort();
         }
         self.items = items;
         self.arrange();
@@ -327,8 +344,94 @@ impl ResourceTable {
     }
 
     pub fn set_grouping(&mut self, grouping: Grouping) {
-        self.grouping = grouping;
+        self.settings.group_by = Some(grouping.name().to_owned());
         self.arrange();
+    }
+
+    /// The columns that the user can hide, and whether they are shown. Without
+    /// the first one, nobody would know what a row is about.
+    pub fn choices(&self) -> Vec<(SharedString, bool)> {
+        let columns = self.columns.all.iter();
+        let columns = columns.filter(|column| !self.is_needed(column));
+        let choices = columns.map(|column| (column.title.clone(), !self.is_hidden(column)));
+        let mut choices: Vec<_> = choices.collect();
+        choices.dedup();
+        choices
+    }
+
+    pub fn show_column(&mut self, title: &str, is_shown: bool) {
+        if is_shown {
+            self.settings.hidden.remove(title);
+        } else {
+            self.settings.hidden.insert(title.to_owned());
+            // Nobody could see why the list is in that order.
+            let sorted = self.settings.sort.take();
+            self.settings.sort = sorted.filter(|(column, _)| column != title);
+            self.sort = self.remembered_sort();
+        }
+        self.held = None;
+        self.arrange();
+    }
+
+    /// Whether there is something for [`Self::reset_columns`] to do.
+    pub fn has_changed_columns(&self) -> bool {
+        !self.settings.hidden.is_empty() || !self.settings.widths.is_empty()
+    }
+
+    pub fn reset_columns(&mut self) {
+        self.settings.hidden.clear();
+        self.settings.widths.clear();
+        self.held = None;
+    }
+
+    /// From now on, no column fills the space that the others leave.
+    pub fn hold_widths(&mut self, widths: Vec<Pixels>) {
+        self.held = Some(widths);
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Only what the user made wider or narrower stays as it is.
+    pub fn release_widths(&mut self) {
+        self.held = None;
+    }
+
+    /// The user dragged or double-clicked a divider.
+    pub fn resize(&mut self, widths: &[Pixels]) {
+        let held = self.held.replace(widths.to_vec()).unwrap_or_default();
+        let columns = self.shown_columns().zip(held.iter().zip(widths));
+        let changed = columns.filter(|(_, (old, new))| (**new - **old).abs() >= px(0.5));
+        let changed = changed.map(|(column, (_, new))| (column.title.to_string(), f32::from(*new)));
+        let changed: Vec<_> = changed.collect();
+        self.settings.widths.extend(changed);
+    }
+
+    fn is_needed(&self, column: &ListColumn) -> bool {
+        self.columns.compact.first() == Some(&column.field)
+    }
+
+    fn is_hidden(&self, column: &ListColumn) -> bool {
+        self.settings.hidden.contains(&*column.title) && !self.is_needed(column)
+    }
+
+    fn shown_columns(&self) -> impl Iterator<Item = &ListColumn> {
+        self.columns.all.iter().filter(|column| {
+            let has_space = !self.is_compact || self.columns.compact.contains(&column.field);
+            has_space && !self.is_hidden(column)
+        })
+    }
+
+    /// Whether this column takes the space that the others leave. If the usual
+    /// one is hidden, that is the first one.
+    fn fills(&self, column: &ListColumn) -> bool {
+        let usual = self.columns.get(self.columns.fill);
+        let is_it = match usual {
+            Some(usual) if !self.is_hidden(usual) => usual.field == column.field,
+            _ => self.is_needed(column),
+        };
+        is_it && self.held.is_none() && !self.settings.widths.contains_key(&*column.title)
     }
 
     pub fn set_filter(&mut self, filter: SharedString) {
@@ -341,7 +444,7 @@ impl ResourceTable {
         self.now = SystemTime::now();
         // Without the pods, nothing is known about the health of a namespace.
         let is_unknown = self.columns.get(Field::Problems).is_some() && self.totals.is_none();
-        let grouping = match self.grouping {
+        let grouping = match self.grouping() {
             Grouping::Health if is_unknown => Grouping::None,
             grouping => grouping,
         };
@@ -363,15 +466,14 @@ impl ResourceTable {
         );
     }
 
-    /// How this list can be grouped. In one namespace, a heading would only
-    /// repeat its name.
-    pub fn groupings(&self, has_many_namespaces: bool) -> Vec<Grouping> {
+    /// How this list can be grouped.
+    pub fn groupings(&self) -> Vec<Grouping> {
         let has = |field| self.columns.get(field).is_some();
         let mut groupings = Vec::new();
         if has(Field::Status) || has(Field::Problems) {
             groupings.push(Grouping::Health);
         }
-        if has(Field::Namespace) && has_many_namespaces {
+        if has(Field::Namespace) && self.has_many_namespaces {
             groupings.push(Grouping::Namespace);
         }
         if has(Field::Node) {
@@ -381,8 +483,21 @@ impl ResourceTable {
         groupings
     }
 
+    /// What the user chose, if that is possible now.
     pub fn grouping(&self) -> Grouping {
-        self.grouping
+        let options = self.groupings();
+        let wanted = self.settings.group_by.as_deref();
+        let wanted = Grouping::ALL
+            .into_iter()
+            .find(|option| wanted == Some(option.name()))
+            .unwrap_or(Grouping::Health);
+        if options.contains(&wanted) {
+            wanted
+        } else if options.contains(&Grouping::Health) {
+            Grouping::Health
+        } else {
+            Grouping::None
+        }
     }
 
     /// How many items need attention, whether or not they match the filter.
@@ -403,9 +518,8 @@ impl ResourceTable {
 
     /// Which column is shown at this place.
     fn column_at(&self, place: usize) -> &ListColumn {
-        let compact = self.columns.compact.get(place).filter(|_| self.is_compact);
-        let compact = compact.and_then(|field| self.columns.get(*field));
-        compact.unwrap_or(&self.columns.all[place])
+        let column = self.shown_columns().nth(place);
+        column.unwrap_or(&self.columns.all[0])
     }
 
     /// All of them, whether or not they match the filter.
@@ -447,6 +561,10 @@ impl ResourceTable {
             ColumnSort::Ascending
         };
         self.sort = next_sort(self.sort, field, first);
+        self.settings.sort = self.sort.and_then(|(field, direction)| {
+            let title = self.columns.get(field)?.title.to_string();
+            Some((title, direction == ColumnSort::Descending))
+        });
         self.arrange();
         cx.emit(Sorted);
     }
@@ -506,11 +624,7 @@ impl ResourceTable {
 
 impl TableDelegate for ResourceTable {
     fn columns_count(&self, _: &App) -> usize {
-        if self.is_compact {
-            self.columns.compact.len()
-        } else {
-            self.columns.all.len()
-        }
+        self.shown_columns().count()
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -519,19 +633,19 @@ impl TableDelegate for ResourceTable {
 
     fn column(&self, place: usize, _: &App) -> Column {
         let shown = self.column_at(place);
-        let is_fill = shown.field == self.columns.fill;
         // A column that fills the space needs a width to stop at.
         let least = match shown.field {
             _ if self.is_compact => px(100.),
-            _ if is_fill && self.widths.is_none() => px(180.),
+            _ if self.fills(shown) => px(180.),
             _ => px(50.),
         };
-        let widths = self.widths.as_ref().filter(|_| !self.is_compact);
-        let resized = widths.and_then(|widths| widths.get(place)).copied();
-        let usual = if self.is_compact {
-            least
-        } else {
-            px(shown.width)
+        let held = self.held.as_ref().and_then(|widths| widths.get(place));
+        let resized = self.settings.widths.get(&*shown.title);
+        let width = match (held, resized) {
+            _ if self.is_compact => least,
+            (Some(held), _) => *held,
+            (None, Some(resized)) => px(*resized),
+            (None, None) => px(shown.width),
         };
         let key = match shown.field {
             // Two columns can have the same title.
@@ -539,7 +653,7 @@ impl TableDelegate for ResourceTable {
             _ => shown.title.to_string(),
         };
         let column = Column::new(key, shown.title.clone())
-            .width(resized.unwrap_or(usual))
+            .width(width)
             .min_width(least)
             // The panel next to it already has a divider to drag.
             .resizable(!self.is_compact)
@@ -555,7 +669,7 @@ impl TableDelegate for ResourceTable {
     }
 
     fn fill_column(&self, place: usize, _: &App) -> bool {
-        self.is_compact || self.widths.is_none() && self.column_at(place).field == self.columns.fill
+        self.is_compact || self.fills(self.column_at(place))
     }
 
     /// Called for a click on the icon. The table suggests a direction, but

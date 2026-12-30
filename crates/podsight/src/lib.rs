@@ -21,6 +21,7 @@ mod namespace_picker;
 mod overview;
 mod palette;
 mod pod_overview;
+mod preferences;
 mod resource_overview;
 mod resource_table;
 mod status;
@@ -31,4 +32,5 @@ mod yaml_view;
 
 pub use log::log_filter;
 pub use menu::init;
+pub use preferences::{load_settings, settings_file};
 pub use workspaces::Workspaces;
