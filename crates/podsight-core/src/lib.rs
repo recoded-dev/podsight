@@ -49,7 +49,7 @@ pub use manifest::Manifest;
 pub use pods::PodRow;
 pub use resource_details::{Condition, ResourceDetails};
 pub use resources::{Cell, ResourceRow, duration};
-pub use settings::{ListSettings, Settings};
+pub use settings::{Appearance, ListSettings, Settings};
 pub use setup::{Check, CheckAbout, Mount, MountSource, Setup, Variable};
 pub use status::Status;
 pub use table::TableColumn;

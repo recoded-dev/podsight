@@ -14,7 +14,7 @@ One file, `settings.json`, in the folder that the system has for this:
 - Linux: `~/.config/podsight/`
 - Windows: `%APPDATA%\PodSight\`
 
-It has kinds of resources (`deployments.apps`) and titles of columns in it. It never has the name or address of a cluster, a context, a namespace, the name of a resource, a filter, or anything from a kubeconfig. A test checks this.
+It has kinds of resources (`deployments.apps`) and titles of columns in it, and whether PodSight is always light or dark. It never has the name or address of a cluster, a context, a namespace, the name of a resource, a filter, or anything from a kubeconfig. A test checks this.
 
 So settings are for a kind, and the same in every cluster. Columns go by their title, because a newer version of Kubernetes can add one in between.
 

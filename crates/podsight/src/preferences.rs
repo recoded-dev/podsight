@@ -1,9 +1,9 @@
-//! Remembers how lists look, also after a restart.
+//! Remembers how PodSight and its lists look, also after a restart.
 
 use std::path::PathBuf;
 
 use gpui_kit::{App, Global, Task};
-use podsight_core::{ListSettings, ResourceKind, Settings};
+use podsight_core::{Appearance, ListSettings, ResourceKind, Settings};
 
 /// Shared by all windows, workspaces and clusters.
 #[derive(Default)]
@@ -54,6 +54,18 @@ pub fn settings_file() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join(folder).join("settings.json"))
 }
 
+pub fn appearance(cx: &mut App) -> Appearance {
+    cx.default_global::<Preferences>().settings.appearance
+}
+
+pub fn remember_appearance(appearance: Appearance, cx: &mut App) {
+    let settings = &mut cx.default_global::<Preferences>().settings;
+    if settings.appearance != appearance {
+        settings.appearance = appearance;
+        save(cx);
+    }
+}
+
 pub fn list_settings(kind: &ResourceKind, cx: &mut App) -> ListSettings {
     let lists = &cx.default_global::<Preferences>().settings.lists;
     lists.get(&kind.key()).cloned().unwrap_or_default()
@@ -62,14 +74,18 @@ pub fn list_settings(kind: &ResourceKind, cx: &mut App) -> ListSettings {
 /// Changes one part, because the list of another cluster may have changed
 /// another part since.
 pub fn remember_list(kind: &ResourceKind, cx: &mut App, change: impl FnOnce(&mut ListSettings)) {
-    let background = cx.background_executor().clone();
     let preferences = cx.default_global::<Preferences>();
     let list = preferences.settings.lists.entry(kind.key()).or_default();
     let before = list.clone();
     change(list);
-    if *list == before {
-        return;
+    if *list != before {
+        save(cx);
     }
+}
+
+fn save(cx: &mut App) {
+    let background = cx.background_executor().clone();
+    let preferences = cx.default_global::<Preferences>();
     if let Some(file) = preferences.file.clone() {
         let settings = preferences.settings.clone();
         let before = preferences.saving.take();

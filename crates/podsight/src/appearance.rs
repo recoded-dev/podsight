@@ -1,6 +1,53 @@
 use std::rc::Rc;
 
-use gpui_kit::{App, component::Theme, rgb};
+use gpui_kit::{
+    App, IntoElement, Window,
+    assets::IconName,
+    component::{
+        Sizable, Theme, ThemeMode,
+        button::{Button, ButtonVariants},
+        menu::{DropdownMenu, PopupMenuItem},
+    },
+    rgb,
+};
+use podsight_core::Appearance;
+
+use crate::preferences::{appearance, remember_appearance};
+
+/// Makes the window look the way the user chose. Call it again when the system
+/// starts to look different.
+pub fn apply(window: &mut Window, cx: &mut App) {
+    match appearance(cx) {
+        Appearance::System => Theme::sync_system_appearance(Some(window), cx),
+        Appearance::Light => Theme::change(ThemeMode::Light, Some(window), cx),
+        Appearance::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
+    }
+}
+
+/// Lets the user choose between light, dark and whatever the system does.
+pub fn picker() -> impl IntoElement {
+    Button::new("appearance")
+        .ghost()
+        .small()
+        .icon(IconName::SunMoon)
+        .accessibility_label("Appearance")
+        .tooltip("Appearance")
+        .dropdown_menu(|menu, _, cx| {
+            let current = appearance(cx);
+            Appearance::ALL.into_iter().fold(menu, |menu, choice| {
+                let name = match choice {
+                    Appearance::System => "Same as the system",
+                    Appearance::Light => "Light",
+                    Appearance::Dark => "Dark",
+                };
+                let item = PopupMenuItem::new(name).checked(choice == current);
+                menu.item(item.on_click(move |_, window, cx| {
+                    remember_appearance(choice, cx);
+                    apply(window, cx);
+                }))
+            })
+        })
+}
 
 /// Makes the dark theme dark gray. gpui-kit's own is almost black, which is
 /// harsh next to other apps.

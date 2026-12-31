@@ -1,4 +1,4 @@
-//! What PodSight remembers about how lists look.
+//! What PodSight remembers about how it looks.
 //!
 //! The file has kinds of resources and columns in it, but never the name or
 //! address of a cluster, a namespace, or what is in them.
@@ -23,9 +23,32 @@ pub struct ListSettings {
     pub group_by: Option<String>,
 }
 
-/// By [`crate::ResourceKind::key`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    /// Like the rest of the system, also when that changes.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    /// The one in the file. It isn't written there for the system.
+    fn key(self) -> Option<&'static str> {
+        match self {
+            Self::System => None,
+            Self::Light => Some("light"),
+            Self::Dark => Some("dark"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
+    pub appearance: Appearance,
+    /// By [`crate::ResourceKind::key`].
     pub lists: BTreeMap<String, ListSettings>,
 }
 
@@ -55,7 +78,12 @@ impl Settings {
         let file: Value = serde_json::from_str(text)?;
         let lists = file["lists"].as_object().into_iter().flatten();
         let lists = lists.map(|(kind, list)| (kind.clone(), ListSettings::read(list)));
+        let appearance = file["appearance"].as_str();
+        let appearance = Appearance::ALL
+            .into_iter()
+            .find(|it| appearance.is_some() && it.key() == appearance);
         Ok(Self {
+            appearance: appearance.unwrap_or_default(),
             lists: lists.collect(),
         })
     }
@@ -66,7 +94,11 @@ impl Settings {
             .filter(|(_, list)| **list != ListSettings::default())
             .map(|(kind, list)| (kind.clone(), list.write()))
             .collect();
-        format!("{:#}\n", json!({ "lists": lists }))
+        let mut file = json!({ "lists": lists });
+        if let Some(appearance) = self.appearance.key() {
+            file["appearance"] = json!(appearance);
+        }
+        format!("{file:#}\n")
     }
 }
 
@@ -129,6 +161,7 @@ mod tests {
             group_by: Some("Namespace".to_owned()),
         };
         Settings {
+            appearance: Appearance::Dark,
             lists: BTreeMap::from([("pods".to_owned(), list)]),
         }
     }
@@ -146,11 +179,12 @@ mod tests {
 
     #[test]
     fn a_strange_file_is_no_problem() {
-        let text = r#"{ "new": 1, "lists": { "pods": {
+        let text = r#"{ "new": 1, "appearance": "pink", "lists": { "pods": {
             "hidden": ["Node", 5], "widths": { "Name": -3, "Status": 1e99, "Age": 80 },
             "sort": "CPU", "groupBy": null
         } } }"#;
         let settings = Settings::parse(text).expect("it is JSON");
+        assert_eq!(settings.appearance, Appearance::System);
         let pods = &settings.lists["pods"];
         assert_eq!(pods.hidden.len(), 1);
         assert_eq!(pods.widths, BTreeMap::from([("Age".to_owned(), 80.)]));

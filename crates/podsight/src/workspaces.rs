@@ -5,7 +5,7 @@ use gpui_kit::{
     ParentElement, Render, Role, SharedString, Styled, Subscription, Task, Window, actions,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Icon, IconName, Placement, Selectable, Sizable, StyledExt, Theme, TitleBar,
+        ActiveTheme, Icon, IconName, Placement, Selectable, Sizable, StyledExt, TitleBar,
         WindowExt,
         badge::Badge,
         button::{Button, ButtonVariants},
@@ -18,6 +18,7 @@ use gpui_kit::{
 use podsight_core::{Backend, Contexts, Result};
 
 use crate::{
+    appearance,
     confirm::discard_edits,
     known_clusters::Kubeconfig,
     menu::{Quit, bind, bind_in},
@@ -96,7 +97,7 @@ impl Workspaces {
                 .unwrap_or(true)
         });
         // gpui-kit starts light, whatever the system looks like.
-        Theme::sync_system_appearance(Some(window), cx);
+        appearance::apply(window, cx);
         let mut this = Self {
             backend: Rc::new(backend),
             kubeconfig: cx.new(|_| Kubeconfig::new(read_kubeconfig)),
@@ -109,7 +110,7 @@ impl Workspaces {
             // that the key is up again.
             _activated: cx.observe_window_activation(window, |this, _, cx| this.hold(false, cx)),
             _appearance: cx.observe_window_appearance(window, |_, window, cx| {
-                Theme::sync_system_appearance(Some(window), cx);
+                appearance::apply(window, cx);
             }),
             _choosing: None,
             focus: cx.focus_handle(),
@@ -429,15 +430,21 @@ impl Render for Workspaces {
                             .child("PodSight"),
                     )
                     .child(
-                        Button::new("open-palette")
-                            .ghost()
-                            .small()
+                        div()
+                            .h_flex()
+                            .gap_1()
                             .mr_2()
-                            .icon(IconName::Search)
-                            .accessibility_label("Go to…")
-                            .tooltip_with_action("Go to…", &OpenPalette, None)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_palette(window, cx)),
+                            .child(appearance::picker())
+                            .child(
+                                Button::new("open-palette")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Search)
+                                    .accessibility_label("Go to…")
+                                    .tooltip_with_action("Go to…", &OpenPalette, None)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_palette(window, cx)
+                                    })),
                             ),
                     ),
             )
