@@ -70,6 +70,30 @@ async fn a_release_and_what_it_made_lead_to_each_other(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+async fn a_badge_marks_what_helm_made(cx: &mut TestAppContext) {
+    let (server, window) = start(cx).await;
+    server.put("services", "shop", "by-hand", r#""by-hand""#);
+    click_label(cx, window, "Services");
+    wait_for_label(cx, window, "count", "2");
+    let by_hand = label(cx, window, ("row", 0_usize));
+    assert!(by_hand.starts_with("by-hand, shop"), "{by_hand}");
+    let web = label(cx, window, ("row", 1_usize));
+    let badge = "Part of the Helm release web";
+    assert!(web.starts_with(&format!("web, {badge}, shop")), "{web}");
+
+    click(cx, window, ("row", 0_usize));
+    wait_for_label(cx, window, ("fact", 0_usize), "Created");
+    assert_eq!(label(cx, window, "helm"), "");
+    click(cx, window, ("row", 1_usize));
+    wait_for_label(cx, window, "helm", badge);
+    // It is there on every page of the details, and leads to the release.
+    click(cx, window, "YAML");
+    wait_for_label(cx, window, "helm", badge);
+    click(cx, window, "helm");
+    wait_for_label(cx, window, "details-status", "Failed");
+}
+
+#[gpui_kit::test]
 async fn values_stay_hidden_until_the_user_asks(cx: &mut TestAppContext) {
     let (_server, window) = start(cx).await;
     click(cx, window, "Values");

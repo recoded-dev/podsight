@@ -5,7 +5,7 @@ use k8s_openapi::{
     apimachinery::pkg::apis::meta::v1::Time,
 };
 
-use crate::{Health, health::State};
+use crate::{Health, Link, health::State, links::release_of_pod};
 
 /// What the pod list shows about one pod.
 ///
@@ -21,6 +21,9 @@ pub struct PodRow {
     pub created: Option<SystemTime>,
     /// Missing until the pod is assigned to a node.
     pub node: Option<String>,
+    /// The release of Helm that it is part of. Pods of a Deployment are not:
+    /// Helm only knows the Deployment.
+    pub release: Option<Link>,
     state: State,
 }
 
@@ -36,6 +39,7 @@ impl PodRow {
             restarts,
             created: pod.metadata.creation_timestamp.as_ref().map(system_time),
             node: pod.spec.as_ref().and_then(|spec| spec.node_name.clone()),
+            release: release_of_pod(pod),
         }
     }
 

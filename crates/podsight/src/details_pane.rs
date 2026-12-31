@@ -20,6 +20,7 @@ use crate::{
     actions::Actions,
     details_view::{DetailsView, Follow, Page, Target},
     link::{followed, link_button},
+    resource_table::part_of,
     shared::Shared,
     yaml_view::WantsEdit,
 };
@@ -269,15 +270,23 @@ impl DetailsPane {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        // The end of a name is often what tells it apart,
-                        // so show all of it.
                         div()
-                            .id("details-of")
-                            .role(Role::Heading)
-                            .test_support()
-                            .aria_label(about.name().to_owned())
-                            .font_semibold()
-                            .child(Label::new(about.name().to_owned()).selectable(true)),
+                            .h_flex()
+                            .items_start()
+                            .gap_2()
+                            .child(
+                                // The end of a name is often what tells it
+                                // apart, so show all of it.
+                                div()
+                                    .id("details-of")
+                                    .role(Role::Heading)
+                                    .test_support()
+                                    .aria_label(about.name().to_owned())
+                                    .min_w_0()
+                                    .font_semibold()
+                                    .child(Label::new(about.name().to_owned()).selectable(true)),
+                            )
+                            .children(self.helm_badge(cx)),
                     )
                     .child(self.what_and_where(cx)),
             )
@@ -353,6 +362,29 @@ impl DetailsPane {
             .child(what)
             .children(pod)
             .children(namespace)
+    }
+
+    /// Leads to the release that this is part of. Not in the overview, so that
+    /// the logs and the YAML have it too.
+    fn helm_badge(&self, cx: &Context<Self>) -> Option<Button> {
+        let release = self.view().read(cx).release();
+        // For a container, the link to its pod says enough.
+        let release = release.filter(|_| self.about(cx).container.is_none())?;
+        let button = Button::new("helm")
+            .outline()
+            .xsmall()
+            .flex_shrink_0()
+            .label("Helm")
+            .accessibility_label(part_of(&release.name))
+            .tooltip(part_of(&release.name));
+        Some(match self.shared.kinds.read(cx).find(release) {
+            Some(to) => button.on_click(cx.listener(move |this, click, window, cx| {
+                if let Some(follow) = followed(click, &to, cx) {
+                    this.follow_link(&follow, window, cx);
+                }
+            })),
+            None => button.disabled(true),
+        })
     }
 
     fn actions_button(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {

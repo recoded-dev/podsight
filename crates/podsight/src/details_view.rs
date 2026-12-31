@@ -14,7 +14,7 @@ use gpui_kit::{
     prelude::*,
 };
 use podsight_core::{
-    Container, Content, Health, Manifest, PodDetails, PodEvent, PodFilter, PodRow, PodUsage,
+    Container, Content, Health, Link, Manifest, PodDetails, PodEvent, PodFilter, PodRow, PodUsage,
     ResourceDetails, ResourceKind, ResourceRow, Watch, WatchState, WatchedList, newest_first,
 };
 
@@ -519,6 +519,14 @@ impl DetailsView {
             }
         };
         self.services = Some(Related::new((), watch, change, cx));
+    }
+
+    /// The release of Helm that it is part of, once that is known.
+    pub fn release(&self) -> Option<&Link> {
+        match self.details.as_ref()? {
+            Details::Pod(pod) => pod.row.release.as_ref(),
+            Details::Other(other) => other.row.release.as_ref(),
+        }
     }
 
     /// Of a ConfigMap or a Secret.

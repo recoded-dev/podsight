@@ -114,6 +114,8 @@ Ages and health also change without news from the cluster, so `ListView` refresh
 
 A release of Helm is not a resource. Helm keeps each revision in a Secret with the type `helm.sh/release.v1`. To PodSight it is one more kind, `ResourceKind::release()`, so lists, tabs, search and history work without extra code. `releases.rs` lists the labels of those Secrets, which say what release and revision each is, and then reads only the newest one of every release. The details read up to 20. Each can hold passwords in its values and manifest, so both are a `Manifest` with hidden values, and nothing of it is logged. Releases that Helm keeps in ConfigMaps or a database, which is a setting of Helm, don't show up.
 
+What a release made has a badge, in lists and details. It comes from the annotations `meta.helm.sh/release-name` and `-namespace`, which are in the metadata of every row, so it costs no request. Something with an owner doesn't get one: a Deployment copies its annotations to its ReplicaSets, but Helm only knows the Deployment. The label `app.kubernetes.io/managed-by: Helm` doesn't count, because charts write it themselves, so it is also there when another tool installed the chart.
+
 `Shared` is what all views of a connected cluster need: the `Backend`, the `Cluster`, its `Kinds` and its `Forwards`.
 
 `Manifest` is a resource as YAML. It comes from a watch of its own that starts when the user opens the page, and is read without fixed types, so fields that PodSight doesn't know are shown too. The values of environment variables and all values of a Secret are masked, also inside the `last-applied-configuration` annotation. Passwords in other places, such as the arguments of a command, are not recognised.

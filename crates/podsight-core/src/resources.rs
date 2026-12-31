@@ -8,7 +8,8 @@ use std::{
 use k8s_openapi::{apimachinery::pkg::apis::meta::v1::Time, serde_json::Value};
 
 use crate::{
-    Health, ResourceKind, Status, TableColumn,
+    Health, Link, ResourceKind, Status, TableColumn,
+    links::{controller, release},
     pods::{age, system_time},
     table::TableRow,
 };
@@ -24,6 +25,8 @@ pub struct ResourceRow {
     /// What the cells are about. Shared by all rows of a list.
     pub columns: Arc<[TableColumn]>,
     pub cells: Vec<Cell>,
+    /// The release of Helm that it is part of.
+    pub release: Option<Link>,
     /// The `uid` of what created it.
     owner: Option<String>,
 }
@@ -68,6 +71,7 @@ impl ResourceRow {
                 .map(|(cell, column)| Cell::new(cell, column, now))
                 .collect(),
             columns: row.columns.clone(),
+            release: release(&row.object),
             owner: owner(&row.object).map(str::to_owned),
         }
     }
@@ -87,9 +91,7 @@ impl ResourceRow {
 }
 
 fn owner(object: &Value) -> Option<&str> {
-    let owners = object.pointer("/metadata/ownerReferences")?.as_array()?;
-    let is_controller = |owner: &&Value| owner.get("controller") == Some(&Value::Bool(true));
-    owners.iter().find(is_controller)?.get("uid")?.as_str()
+    controller(object)?.get("uid")?.as_str()
 }
 
 pub(crate) fn time(text: &str) -> Option<SystemTime> {

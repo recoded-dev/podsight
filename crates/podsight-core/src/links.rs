@@ -70,20 +70,41 @@ impl Link {
 pub(crate) fn makers(object: &Value) -> Vec<Link> {
     let text = |path: &str| object.pointer(path).and_then(Value::as_str);
     let namespace = text("/metadata/namespace").unwrap_or_default();
-    let owners = object.pointer("/metadata/ownerReferences");
-    let owners = owners.and_then(Value::as_array).into_iter().flatten();
-    let mut owners = owners.filter(|owner| {
-        let is_controller = owner.get("controller").and_then(Value::as_bool);
-        is_controller == Some(true)
-    });
-    let owner = owners.find_map(|owner| Link::read(owner, namespace));
+    let owner = controller(object).and_then(|owner| Link::read(owner, namespace));
     owner.or_else(|| release(object)).into_iter().collect()
 }
 
-/// Helm notes on everything it makes what release that is part of.
-fn release(object: &Value) -> Option<Link> {
+/// The one that decides over it. There is at most one.
+pub(crate) fn controller(object: &Value) -> Option<&Value> {
+    let owners = object.pointer("/metadata/ownerReferences")?.as_array()?;
+    let is_controller = |owner: &&Value| owner.get("controller") == Some(&Value::Bool(true));
+    owners.iter().find(is_controller)
+}
+
+/// The release of Helm that a resource is part of.
+///
+/// A Deployment copies its annotations to its ReplicaSets, also those of Helm.
+/// But Helm knows nothing about those, so an owner counts for more.
+pub(crate) fn release(object: &Value) -> Option<Link> {
+    if controller(object).is_some() {
+        return None;
+    }
     let annotations = object.pointer("/metadata/annotations")?;
-    let text = |name: &str| annotations.get(name)?.as_str();
+    release_in(|name| annotations.get(name)?.as_str())
+}
+
+pub(crate) fn release_of_pod(pod: &Pod) -> Option<Link> {
+    let mut owners = pod.metadata.owner_references.iter().flatten();
+    if owners.any(|owner| owner.controller == Some(true)) {
+        return None;
+    }
+    let annotations = pod.metadata.annotations.as_ref()?;
+    release_in(|name| annotations.get(name).map(String::as_str))
+}
+
+/// Helm notes this on everything it makes. The label that says "managed by
+/// Helm" is only a habit of charts, and also there without Helm.
+fn release_in<'a>(text: impl Fn(&str) -> Option<&'a str>) -> Option<Link> {
     let ResourceKind { group, name, .. } = ResourceKind::release();
     Some(Link::new(
         &format!("{group}/v1"),
@@ -99,7 +120,7 @@ pub(crate) fn makers_of_pod(pod: &Pod) -> Vec<Link> {
     let namespace = pod.metadata.namespace.as_deref().unwrap_or_default();
     let mut owners = pod.metadata.owner_references.iter().flatten();
     let Some(owner) = owners.find(|owner| owner.controller == Some(true)) else {
-        return Vec::new();
+        return release_of_pod(pod).into_iter().collect();
     };
     let owner = Link::new(&owner.api_version, &owner.kind, namespace, &owner.name);
     let labels = pod.metadata.labels.as_ref();
@@ -243,6 +264,44 @@ mod tests {
             makers("7d", "example.com/v1", "ReplicaSet"),
             ["ReplicaSet web-7d"]
         );
+    }
+
+    #[test]
+    fn only_what_helm_made_itself_is_part_of_a_release() {
+        let object = |more: Value| {
+            let mut object = json!({ "metadata": {
+                "namespace": "shop",
+                "annotations": {
+                    "meta.helm.sh/release-name": "web",
+                    "meta.helm.sh/release-namespace": "tools",
+                },
+            } });
+            let fields = more.as_object().expect("fields").clone();
+            let metadata = object["metadata"].as_object_mut();
+            metadata.expect("metadata").extend(fields);
+            object
+        };
+        let check = |object: &Value, expected: &[&str]| {
+            let found: Vec<_> = release(object).into_iter().collect();
+            assert_eq!(shown(&found), expected);
+            let pod = serde_json::from_value(object.clone()).expect("a pod");
+            let found: Vec<_> = release_of_pod(&pod).into_iter().collect();
+            assert_eq!(shown(&found), expected);
+        };
+        let made = object(json!({}));
+        check(&made, &["Release web"]);
+        assert_eq!(shown(&makers(&made)), ["Release web"]);
+        assert_eq!(release(&made).expect("a release").namespace, "tools");
+        // A ReplicaSet has the annotations of its Deployment.
+        let owner = json!({
+            "apiVersion": "apps/v1", "kind": "Deployment", "name": "web", "uid": "1", "controller": true,
+        });
+        let copied = object(json!({ "ownerReferences": [owner] }));
+        check(&copied, &[]);
+        assert_eq!(shown(&makers(&copied)), ["Deployment web"]);
+        // `helm template` and other tools leave only this.
+        let labels = json!({ "app.kubernetes.io/managed-by": "Helm" });
+        check(&json!({ "metadata": { "labels": labels } }), &[]);
     }
 
     #[test]

@@ -4,7 +4,8 @@ use std::{cmp::Ordering, sync::Arc, time::SystemTime};
 
 use gpui_kit::SharedString;
 use podsight_core::{
-    Cell, Health, PodRow, ResourceKind, ResourceRef, ResourceRow, TableColumn, duration, quantity,
+    Cell, Health, Link, PodRow, ResourceKind, ResourceRef, ResourceRow, TableColumn, duration,
+    quantity,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +71,14 @@ impl Item {
         match self {
             Self::Pod(pod) => Some(pod),
             Self::Other(_) => None,
+        }
+    }
+
+    /// The release of Helm that it is part of.
+    pub fn release(&self) -> Option<&Link> {
+        match self {
+            Self::Pod(pod) => pod.release.as_ref(),
+            Self::Other(row) => row.release.as_ref(),
         }
     }
 

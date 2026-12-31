@@ -10,9 +10,10 @@ use gpui_kit::{
     Pixels, Rems, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
     base::SelectionKey,
     component::{
-        ActiveTheme, StyledExt,
+        ActiveTheme, Sizable, StyledExt,
         menu::PopupMenu,
         table::{Column, ColumnSort, TableDelegate, TableState},
+        tag::Tag,
         tooltip::Tooltip,
     },
     div,
@@ -29,6 +30,9 @@ use crate::{
     item::{Columns, Field, Item, ListColumn, compare_cells},
     status::{STATUS_GAP, STATUS_ICON, status_label},
 };
+
+/// The space for the badge of Helm next to a name.
+const BADGE: Rems = Rems(3.);
 
 /// The table's own icon that shows the order, with the space around it.
 const SORT_ICON: Rems = Rems(1.);
@@ -702,23 +706,29 @@ impl TableDelegate for ResourceTable {
     ) -> Option<Pixels> {
         let title = self.column(index, cx).name;
         let field = self.column_at(index).field;
-        let mut texts: Vec<_> = self
-            .rows
-            .iter()
-            .filter_map(|row| match row {
-                Row::Item(shown) => Some(self.text(shown, field)),
-                Row::Heading { .. } => None,
-            })
-            .collect();
-        // Measuring thousands of texts takes long. The widest one is among the
-        // longest.
-        texts.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-        texts.dedup();
-        texts.truncate(200);
-
         let rem = window.rem_size();
-        let widths = texts.into_iter().map(|text| text_width(text, window, cx));
-        let widest = widths.max().unwrap_or_default();
+        // Those with and without a badge, because that takes space too.
+        let [plain, with_badge] = [false, true].map(|has_badge| {
+            let mut texts: Vec<_> = self
+                .rows
+                .iter()
+                .filter_map(|row| match row {
+                    Row::Item(shown) if has_badge == shows_badge(shown, field) => {
+                        Some(self.text(shown, field))
+                    }
+                    _ => None,
+                })
+                .collect();
+            // Measuring thousands of texts takes long. The widest one is among
+            // the longest.
+            texts.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+            texts.dedup();
+            texts.truncate(200);
+            let widths = texts.into_iter().map(|text| text_width(text, window, cx));
+            let badge = if has_badge { BADGE } else { rems(0.) };
+            widths.max().map(|widest| widest + badge.to_pixels(rem))
+        });
+        let widest = plain.max(with_badge).unwrap_or_default();
         let icon = if matches!(field, Field::Status | Field::Problems) {
             STATUS_ICON + STATUS_GAP
         } else {
@@ -839,18 +849,41 @@ impl TableDelegate for ResourceTable {
             (Field::Problems, _) if shown.needs_attention(self.now) => {
                 status_label(Health::NeedsAttention, text, cx).into_any_element()
             }
-            _ => div()
-                .truncate()
-                .when(field != self.columns.fill, |cell| {
-                    cell.text_color(cx.theme().muted_foreground)
-                })
-                .child(text)
-                .into_any_element(),
+            _ => {
+                let release = shown.item.release().filter(|_| shows_badge(shown, field));
+                let text = div()
+                    .truncate()
+                    .when(field != self.columns.fill, |cell| {
+                        cell.text_color(cx.theme().muted_foreground)
+                    })
+                    .child(text);
+                match release {
+                    Some(release) => {
+                        let about = part_of(&release.name);
+                        let badge = div()
+                            .id(("helm", row))
+                            .flex_shrink_0()
+                            .child(Tag::secondary().outline().small().child("Helm"))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(about.clone()).build(window, cx)
+                            });
+                        let cell = div().h_flex().gap_2().min_w_0();
+                        cell.child(text.min_w_0()).child(badge).into_any_element()
+                    }
+                    None => text.into_any_element(),
+                }
+            }
         }
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
-        Some(self.text(self.shown_at(row)?, self.column_at(column).field))
+        let (shown, field) = (self.shown_at(row)?, self.column_at(column).field);
+        let text = self.text(shown, field);
+        let release = shown.item.release().filter(|_| shows_badge(shown, field));
+        Some(match release {
+            Some(release) => format!("{text}, {}", part_of(&release.name)).into(),
+            None => text,
+        })
     }
 
     fn row_label(&self, row: usize, cx: &App) -> Option<SharedString> {
@@ -893,6 +926,16 @@ impl TableDelegate for ResourceTable {
                 format!("No {one} names contain “{filter}”.").into()
             })
     }
+}
+
+/// Whether this column says that Helm made the item.
+fn shows_badge(shown: &Shown, field: Field) -> bool {
+    field == Field::Name && shown.item.release().is_some()
+}
+
+/// What the badge of Helm stands for.
+pub fn part_of(release: &str) -> SharedString {
+    format!("Part of the Helm release {release}").into()
 }
 
 /// How wide a text is in a cell or a heading of the table.
