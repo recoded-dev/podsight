@@ -12,14 +12,22 @@ use crate::{Limits, Link, usage::quantity};
 pub struct Setup {
     /// What is kept free for it on the node.
     pub requests: Limits,
-    /// Such as `8080/TCP (http)`.
-    pub ports: Vec<String>,
+    pub ports: Vec<ContainerPort>,
     /// Missing if the image decides.
     pub command: Option<String>,
     pub arguments: Option<String>,
     pub checks: Vec<Check>,
     pub variables: Vec<Variable>,
     pub mounts: Vec<Mount>,
+}
+
+/// A port that a container says it listens on. Others can work too.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContainerPort {
+    pub number: u16,
+    pub is_tcp: bool,
+    /// Such as `8080/TCP (http)`.
+    pub text: String,
 }
 
 /// Something that Kubernetes asks a container again and again.
@@ -113,7 +121,12 @@ impl Setup {
                 cpu: request("cpu"),
                 memory: request("memory"),
             },
-            ports: container.ports.iter().flatten().map(port_text).collect(),
+            ports: container
+                .ports
+                .iter()
+                .flatten()
+                .filter_map(ContainerPort::new)
+                .collect(),
             command: container.command.as_deref().and_then(command_line),
             arguments: container.args.as_deref().and_then(command_line),
             checks: checks.collect(),
@@ -123,12 +136,19 @@ impl Setup {
     }
 }
 
-fn port_text(port: &api::ContainerPort) -> String {
-    let protocol = port.protocol.as_deref().unwrap_or("TCP");
-    let text = format!("{}/{protocol}", port.container_port);
-    match &port.name {
-        Some(name) => format!("{text} ({name})"),
-        None => text,
+impl ContainerPort {
+    fn new(port: &api::ContainerPort) -> Option<Self> {
+        let number = u16::try_from(port.container_port).ok()?;
+        let protocol = port.protocol.as_deref().unwrap_or("TCP");
+        let text = format!("{number}/{protocol}");
+        Some(Self {
+            number,
+            is_tcp: protocol == "TCP",
+            text: match &port.name {
+                Some(name) => format!("{text} ({name})"),
+                None => text,
+            },
+        })
     }
 }
 
@@ -268,7 +288,9 @@ mod tests {
         let setup = Setup::new(&pod, &spec.containers[0]);
         assert_eq!(setup.requests.cpu, Some(0.1));
         assert_eq!(setup.requests.memory, Some(64. * 1024. * 1024.));
-        assert_eq!(setup.ports, ["8080/TCP (http)", "53/UDP"]);
+        let ports = setup.ports.iter();
+        let ports: Vec<_> = ports.map(|port| (&*port.text, port.is_tcp)).collect();
+        assert_eq!(ports, [("8080/TCP (http)", true), ("53/UDP", false)]);
         assert_eq!(setup.command.as_deref(), Some("sh -c"));
         assert_eq!(
             setup.arguments.as_deref(),

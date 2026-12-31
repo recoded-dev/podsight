@@ -60,7 +60,7 @@ impl DetailsView {
     /// Links one below the other, with the kind in front if the title doesn't
     /// say it. Those that lead nowhere are only text.
     pub(crate) fn link_fact(&self, title: &'static str, links: &[Link], cx: &Context<Self>) -> Div {
-        let kinds = self.kinds.read(cx);
+        let kinds = self.shared.kinds.read(cx);
         let links = links.iter().enumerate().map(|(place, to)| {
             let label = if title == to.kind {
                 to.name.clone()

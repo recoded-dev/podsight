@@ -19,14 +19,15 @@ use gpui_kit::{
     rems,
 };
 use podsight_core::{
-    CheckAbout, Container, ContainerRole, ContainerState, Exit, Health, ImageId, Limits, Link,
-    Mount, MountSource, PodDetails, Usage, Variable,
+    CheckAbout, Container, ContainerRole, ContainerState, Exit, ForwardTarget, Health, ImageId,
+    Limits, Link, Mount, MountSource, PodDetails, Usage, Variable,
 };
 
 use crate::{
     about::About,
     amount,
     details_view::{DetailsView, Follow, Target},
+    forwards::forward_button,
     link::link,
     overview::{fact, section, status_fact},
     status::status_label,
@@ -145,13 +146,13 @@ impl DetailsView {
                     .when(!is_open, |card| {
                         card.child(small("image", container.image.clone()))
                     })
-                    .content(
-                        div()
-                            .v_flex()
-                            .gap_1()
-                            .pt_2()
-                            .children(facts(container, usage, now, cx)),
-                    ),
+                    .content(div().v_flex().gap_1().pt_2().children(facts(
+                        container,
+                        usage,
+                        self.ports(container, cx),
+                        now,
+                        cx,
+                    ))),
             )
     }
 
@@ -195,7 +196,7 @@ impl DetailsView {
                         div().h_flex().child(link(to.name.clone(), to, cx)),
                         cx,
                     ))
-                    .children(facts(container, usage, now, cx))
+                    .children(facts(container, usage, self.ports(container, cx), now, cx))
                     .children(problem.map(|it| named_fact("Usage", it, cx))),
             )
             .when(!setup.variables.is_empty(), |overview| {
@@ -204,6 +205,34 @@ impl DetailsView {
             .when(!setup.mounts.is_empty(), |overview| {
                 overview.child(section("Files from elsewhere", cx).children(mounts))
             })
+    }
+
+    /// The ports that a container says it has, each with a way to use it here.
+    fn ports(&self, container: &Container, cx: &Context<Self>) -> Option<Div> {
+        let forwards = &self.shared.forwards;
+        let about = &self.about().resource;
+        let ports = container.setup.ports.iter().enumerate();
+        let ports = ports.map(|(place, port)| {
+            let target = ForwardTarget::of_pod(about, port).filter(|_| !self.is_deleted);
+            let forward = target.map(|target| forward_button(forwards, target, cx));
+            let (buttons, problem) = forward.unzip();
+            div()
+                .id(("port", place))
+                .role(Role::Group)
+                .test_support()
+                .aria_label(port.text.clone())
+                .v_flex()
+                .child(
+                    div()
+                        .h_flex()
+                        .flex_wrap()
+                        .gap_x_3()
+                        .child(text("value", port.text.clone()))
+                        .children(buttons),
+                )
+                .children(problem.flatten())
+        });
+        (!container.setup.ports.is_empty()).then(|| div().v_flex().children(ports))
     }
 
     fn variable_row(
@@ -263,7 +292,7 @@ impl DetailsView {
     ) -> impl IntoElement + use<> {
         let from = from.map(|from| {
             let label = format!("{} {}", from.kind, from.name);
-            (label, self.kinds.read(cx).find(from))
+            (label, self.shared.kinds.read(cx).find(from))
         });
         let label = match &from {
             Some((source, _)) => format!("{name}: {before} {source}"),
@@ -294,6 +323,7 @@ impl DetailsView {
 fn facts(
     container: &Container,
     usage: Option<Usage>,
+    ports: Option<Div>,
     now: SystemTime,
     cx: &App,
 ) -> Vec<AnyElement> {
@@ -315,15 +345,13 @@ fn facts(
         ContainerState::Stopped(exit) => Some(exit),
         _ => None,
     });
-    let mut facts = vec![
+    let state = [
         ("CPU cores", Some(cpu)),
         ("Memory", Some(memory)),
         ("Started", ago(container.age(now))),
         ("Last stop", last.map(|exit| exit_text(exit, now))),
-        (
-            "Ports",
-            Some(setup.ports.join(", ")).filter(|it| !it.is_empty()),
-        ),
+    ];
+    let mut facts = vec![
         ("Command", setup.command.as_deref().map(shorten)),
         ("Arguments", setup.arguments.as_deref().map(shorten)),
     ];
@@ -335,9 +363,12 @@ fn facts(
         };
         (name, Some(check.text.clone()))
     }));
-    let facts = facts
-        .into_iter()
-        .filter_map(|(name, value)| Some(named_fact(name, value?, cx)));
+    let named = |(name, value): (_, Option<String>)| Some(named_fact(name, value?, cx));
+    let ports = ports.map(|ports| fact("Ports", ports, cx));
+    let state = state.into_iter().filter_map(named);
+    let facts = state
+        .chain(ports)
+        .chain(facts.into_iter().filter_map(named));
     [Some(named_fact("Image", container.image.clone(), cx))]
         .into_iter()
         .chain([container.image_id.as_ref().map(|id| id_fact(id, cx))])

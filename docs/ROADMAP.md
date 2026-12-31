@@ -69,4 +69,4 @@ Finish milestones in order. Each ends in something usable.
 
 A signed and notarized macOS app, and a signed Windows installer. Both cost money every year, so they wait until enough people use PodSight. Until then, the README explains the warnings.
 
-Exec into a container, port forwarding, metrics over time, Helm.
+Exec into a container, metrics over time, Helm.

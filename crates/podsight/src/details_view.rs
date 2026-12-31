@@ -1,4 +1,4 @@
-use std::{cmp::Reverse, collections::BTreeSet, rc::Rc, sync::Arc, time::SystemTime};
+use std::{cmp::Reverse, collections::BTreeSet, sync::Arc, time::SystemTime};
 
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
@@ -14,18 +14,17 @@ use gpui_kit::{
     prelude::*,
 };
 use podsight_core::{
-    Backend, Cluster, Container, Content, Health, PodDetails, PodEvent, PodFilter, PodRow,
-    PodUsage, ResourceDetails, ResourceKind, ResourceRow, Watch, WatchState, WatchedList,
-    newest_first,
+    Container, Content, Health, PodDetails, PodEvent, PodFilter, PodRow, PodUsage, ResourceDetails,
+    ResourceKind, ResourceRow, Watch, WatchState, WatchedList, newest_first,
 };
 
 use crate::{
     about::About,
     actions::Actions,
     event_row::event_row,
-    kinds::Kinds,
     log_view::LogView,
     overview::section,
+    shared::Shared,
     text::LINE_HEIGHT,
     yaml_view::{WantsEdit, YamlView},
 };
@@ -61,10 +60,7 @@ impl Page {
 /// Everything about one resource. What is special about pods is in
 /// `pod_overview.rs`.
 pub struct DetailsView {
-    backend: Rc<Backend>,
-    cluster: Cluster,
-    /// To know where links lead.
-    pub(crate) kinds: Entity<Kinds>,
+    pub(crate) shared: Shared,
     about: About,
     /// The last known ones, also after it was deleted.
     details: Option<Details>,
@@ -92,7 +88,7 @@ pub struct DetailsView {
     focus: FocusHandle,
     _watching: Task<()>,
     _measuring: Option<Task<()>>,
-    _kinds_changed: Subscription,
+    _shared_changed: [Subscription; 2],
 }
 
 struct Yaml {
@@ -180,15 +176,14 @@ impl EventEmitter<Follow> for DetailsView {}
 impl EventEmitter<WantsEdit> for DetailsView {}
 
 impl DetailsView {
-    pub fn new(
-        backend: &Rc<Backend>,
-        cluster: &Cluster,
-        kinds: &Entity<Kinds>,
-        about: About,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(shared: &Shared, about: About, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let resource = &about.resource;
+        let Shared {
+            backend,
+            cluster,
+            kinds,
+            forwards,
+        } = shared;
         let (watching, measuring) = if resource.kind == ResourceKind::pod() {
             let pods = backend.watch_pod(cluster, &resource.namespace, &resource.name);
             let mut usage = backend.watch_pod_usage(cluster, &resource.namespace, &resource.name);
@@ -209,9 +204,11 @@ impl DetailsView {
             (follow(others, Details::Other, window, cx), None)
         };
         Self {
-            backend: backend.clone(),
-            cluster: cluster.clone(),
-            kinds: kinds.clone(),
+            _shared_changed: [
+                cx.observe(kinds, |_, _, cx| cx.notify()),
+                cx.observe(forwards, |_, _, cx| cx.notify()),
+            ],
+            shared: shared.clone(),
             about,
             details: None,
             is_deleted: false,
@@ -233,7 +230,6 @@ impl DetailsView {
             focus: cx.focus_handle(),
             _watching: watching,
             _measuring: measuring,
-            _kinds_changed: cx.observe(kinds, |_, _, cx| cx.notify()),
         }
     }
 
@@ -358,15 +354,16 @@ impl DetailsView {
         if self.page == Page::Logs && self.logs.is_none() {
             let only = self.about.container.clone();
             let logs = LogView::new;
-            let logs = cx.new(|cx| logs(&self.backend, &self.cluster, only, window, cx));
+            let logs =
+                cx.new(|cx| logs(&self.shared.backend, &self.shared.cluster, only, window, cx));
             self.logs = Some(logs);
             if let Some(details) = &self.details {
                 self.update_logs(details, window, cx);
             }
         }
         if self.page == Page::Yaml && self.yaml.is_none() {
-            let (backend, cluster) = (self.backend.clone(), self.cluster.clone());
-            let actions = Actions::new(backend, cluster, self.kinds.clone());
+            let (backend, cluster) = (self.shared.backend.clone(), self.shared.cluster.clone());
+            let actions = Actions::new(backend, cluster, self.shared.kinds.clone());
             let view = cx.new(|cx| YamlView::new(actions, &self.about.resource, window, cx));
             self.yaml = Some(Yaml {
                 _subscriptions: [
@@ -425,9 +422,10 @@ impl DetailsView {
         }
         // Someone may have put other values in it.
         self.revealed.clear();
-        let watch = self
-            .backend
-            .watch_events(&self.cluster, &self.about.resource, uid);
+        let watch =
+            self.shared
+                .backend
+                .watch_events(&self.shared.cluster, &self.about.resource, uid);
         let change = |this: &mut Self, mut list: WatchedList<PodEvent>| {
             if this.about.container.is_some() {
                 list.items.retain(|it| it.container == this.about.container);
@@ -445,7 +443,10 @@ impl DetailsView {
             return;
         }
         self.pods = filter.map(|filter| {
-            let watch = self.backend.watch_pods_of(&self.cluster, filter);
+            let watch = self
+                .shared
+                .backend
+                .watch_pods_of(&self.shared.cluster, filter);
             let change = |this: &mut Self, list| {
                 if let Some(pods) = &mut this.pods {
                     pods.list = list;
@@ -460,9 +461,11 @@ impl DetailsView {
             return;
         }
         let namespace = Some(&*self.about.resource.namespace);
-        let watch = self
-            .backend
-            .watch_resources(&self.cluster, &ResourceKind::job(), namespace);
+        let watch = self.shared.backend.watch_resources(
+            &self.shared.cluster,
+            &ResourceKind::job(),
+            namespace,
+        );
         let change = |this: &mut Self, mut list: WatchedList<ResourceRow>| {
             if let Some(jobs) = &mut this.jobs {
                 list.items.retain(|job| job.is_made_by(&jobs.about));
@@ -480,8 +483,9 @@ impl DetailsView {
         let kind = ResourceKind::service();
         let namespace = Some(&*self.about.resource.namespace);
         let watch = self
+            .shared
             .backend
-            .watch_resources(&self.cluster, &kind, namespace);
+            .watch_resources(&self.shared.cluster, &kind, namespace);
         let change = |this: &mut Self, list| {
             if let Some(services) = &mut this.services {
                 services.list = list;

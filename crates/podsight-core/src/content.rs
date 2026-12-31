@@ -120,7 +120,8 @@ pub struct Service {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServicePort {
-    pub port: u64,
+    pub port: u16,
+    pub is_tcp: bool,
     /// The port of the pods, by number or by name.
     pub target: String,
     /// Such as `http, TCP`.
@@ -223,11 +224,13 @@ impl Service {
 
 impl ServicePort {
     fn new(port: &Value) -> Option<Self> {
-        let number = port.get("port")?.as_u64()?;
+        let number = u16::try_from(port.get("port")?.as_u64()?).ok()?;
+        let protocol = port.get("protocol").and_then(Value::as_str);
         let about = ["name", "protocol"].into_iter();
         let about = about.filter_map(|field| port.get(field)?.as_str());
         Some(Self {
             port: number,
+            is_tcp: protocol.is_none_or(|protocol| protocol == "TCP"),
             target: port.get("targetPort").map_or(number.to_string(), plain),
             about: about.collect::<Vec<_>>().join(", "),
         })

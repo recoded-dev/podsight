@@ -20,10 +20,10 @@ use tokio::{
 use kube::{Api, Client};
 
 use crate::{
-    Action, Confirmed, Contexts, Edit, Error, FoundKind, LogSource, LogStream, Manifest,
-    PodDetails, PodEvent, PodFilter, PodRow, PodUsage, PodWatch, ResourceDetails, ResourceKind,
-    ResourceRef, ResourceRow, Result, Review, Subject, Watch, change, kinds, shell_path::ShellPath,
-    usage, watch,
+    Action, Confirmed, Contexts, Edit, Error, Forward, ForwardTarget, FoundKind, LogSource,
+    LogStream, Manifest, PodDetails, PodEvent, PodFilter, PodRow, PodUsage, PodWatch,
+    ResourceDetails, ResourceKind, ResourceRef, ResourceRow, Result, Review, Subject, Watch,
+    change, forward, kinds, shell_path::ShellPath, usage, watch,
 };
 
 /// How long each step of a connection may take.
@@ -243,6 +243,18 @@ impl Backend {
         );
         stream.set_sources(sources);
         stream
+    }
+
+    /// Makes a port in the cluster available on this computer, until the
+    /// [`Forward`] is dropped. This changes nothing in the cluster.
+    pub fn forward(&self, cluster: &Cluster, target: &ForwardTarget) -> BackendTask<Forward> {
+        let (client, limit) = (cluster.client.clone(), self.list_limit(cluster));
+        let api = Api::namespaced(client.clone(), target.namespace());
+        let pods = target.pods();
+        let pods = pods.map(|pods| {
+            watch::pods_of(&self.runtime, client, pods, limit, forward::Candidate::new)
+        });
+        self.spawn(forward::start(api, target.clone(), pods, limit))
     }
 
     /// Follows the names of all namespaces. Many users are not allowed to list

@@ -55,7 +55,7 @@ async fn a_container_can_show_more(cx: &mut TestAppContext) {
     let memory = label(cx, window, "container-memory");
     assert_eq!(memory, "64 MiB in use, at most 256 MiB");
     assert!(label(cx, window, "container-started").ends_with("d ago"));
-    assert_eq!(label(cx, window, "container-ports"), "8080/TCP");
+    assert_eq!(label(cx, window, ("port", 0_usize)), "8080/TCP");
     let check = label(cx, window, "container-ready-check");
     assert_eq!(check, "GET /ready on port 8080, every 10s");
     click(cx, window, "more-app");

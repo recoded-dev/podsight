@@ -6,7 +6,7 @@ use gpui_kit::{AssetSource, Result, SharedString, assets, assets::icon_assets};
 
 // gpui-kit has many more in `assets::IconName`, but only draws the ones that
 // are listed here.
-icon_assets!(MoreIcons, [Lock, LockOpen, SunMoon]);
+icon_assets!(MoreIcons, [Cable, Lock, LockOpen, SunMoon]);
 
 /// Where the app finds its icons.
 pub struct Icons;

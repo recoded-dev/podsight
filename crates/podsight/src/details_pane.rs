@@ -1,5 +1,3 @@
-use std::rc::Rc;
-
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     ParentElement, Render, Role, SharedString, Styled, Subscription, Window,
@@ -15,14 +13,14 @@ use gpui_kit::{
     prelude::*,
     rems,
 };
-use podsight_core::{Backend, Cluster, Link, ResourceRef, WatchState};
+use podsight_core::{Link, ResourceRef, WatchState};
 
 use crate::{
     about::About,
     actions::Actions,
     details_view::{DetailsView, Follow, Page, Target},
-    kinds::Kinds,
     link::{followed, link_button},
+    shared::Shared,
     yaml_view::WantsEdit,
 };
 
@@ -35,9 +33,7 @@ const SHOWN: usize = 3;
 /// Details of a resource, and of those that the user came from by following
 /// links. Works like a tab of a browser.
 pub struct DetailsPane {
-    backend: Rc<Backend>,
-    cluster: Cluster,
-    kinds: Entity<Kinds>,
+    shared: Shared,
     actions: Actions,
     /// The first one was opened first.
     behind: Vec<Step>,
@@ -90,20 +86,15 @@ pub enum PaneEvent {
 impl EventEmitter<PaneEvent> for DetailsPane {}
 
 impl DetailsPane {
-    pub fn new(
-        backend: &Rc<Backend>,
-        cluster: &Cluster,
-        kinds: &Entity<Kinds>,
-        about: About,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(shared: &Shared, about: About, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
-            current: load(backend, cluster, kinds, about, window, cx),
-            backend: backend.clone(),
-            cluster: cluster.clone(),
-            kinds: kinds.clone(),
-            actions: Actions::new(backend.clone(), cluster.clone(), kinds.clone()),
+            current: load(shared, about, window, cx),
+            shared: shared.clone(),
+            actions: Actions::new(
+                shared.backend.clone(),
+                shared.cluster.clone(),
+                shared.kinds.clone(),
+            ),
             behind: Vec::new(),
             ahead: Vec::new(),
             is_tab: false,
@@ -220,8 +211,7 @@ impl DetailsPane {
     fn replace(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) -> Step {
         let has_focus = self.has_focus(window, cx);
         let next = step.loaded.unwrap_or_else(|| {
-            let (backend, cluster) = (&self.backend, &self.cluster);
-            let next = load(backend, cluster, &self.kinds, step.about, window, cx);
+            let next = load(&self.shared, step.about, window, cx);
             next.view
                 .update(cx, |view, cx| view.open(step.page, window, cx));
             next
@@ -346,7 +336,7 @@ impl DetailsPane {
         };
         let pod = is_container.then(|| place("pod", name, Some(about.resource.clone())));
         let namespace = kind.is_namespaced.then(|| {
-            let to = self.kinds.read(cx).find(&Link::namespace(namespace));
+            let to = self.shared.kinds.read(cx).find(&Link::namespace(namespace));
             place("namespace", namespace, to)
         });
         div()
@@ -424,14 +414,12 @@ impl DetailsPane {
 }
 
 fn load(
-    backend: &Rc<Backend>,
-    cluster: &Cluster,
-    kinds: &Entity<Kinds>,
+    shared: &Shared,
     about: About,
     window: &mut Window,
     cx: &mut Context<DetailsPane>,
 ) -> Loaded {
-    let view = cx.new(|cx| DetailsView::new(backend, cluster, kinds, about, window, cx));
+    let view = cx.new(|cx| DetailsView::new(shared, about, window, cx));
     Loaded {
         _subscriptions: [
             cx.subscribe_in(&view, window, |this, _, link: &Follow, window, cx| {

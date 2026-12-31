@@ -86,6 +86,16 @@ pub enum Error {
          usually metrics-server."
     )]
     NotMeasured,
+    #[error("no port on this computer could be used: {0}")]
+    LocalPort(#[source] std::io::Error),
+    #[error("nothing in pod {pod} listens on port {port}. Check the port of the program.")]
+    NothingListens { pod: String, port: u16 },
+    #[error("none of its pods is ready")]
+    NoReadyPod,
+    #[error("its pods could not be found: {0}")]
+    NoPods(String),
+    #[error("its pods have no port with the name {0}")]
+    NoSuchPort(String),
     #[error("the cluster sent an answer that PodSight does not understand")]
     UnknownAnswer,
     #[error("the cluster stopped sending updates")]

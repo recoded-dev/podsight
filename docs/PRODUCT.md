@@ -23,6 +23,7 @@ Developers who deploy to Kubernetes but don't run it full time. They know what a
 - Connecting to any context in your kubeconfig, including cloud logins that use exec plugins
 - Live lists of workloads, networking, config and custom resources
 - Details with events, YAML and logs
+- Forwarding ports to your own computer
 - Plain-language explanations of common pod failures
 - Restart, scale, delete and edit, with confirmation
 

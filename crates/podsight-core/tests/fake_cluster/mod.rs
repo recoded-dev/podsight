@@ -4,8 +4,10 @@
 //! `podsight`'s UI tests use this file too, so it needs nothing but std.
 #![allow(dead_code, reason = "not every test file uses everything")]
 
+mod websocket;
+
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     sync::{Arc, Condvar, Mutex, MutexGuard},
@@ -50,6 +52,8 @@ struct State {
     /// How many lines all logs have. Each is written a tenth of a second after
     /// the one before it.
     lines: usize,
+    /// The ports on which nothing listens, by namespace and pod.
+    closed_ports: BTreeSet<(String, String, u16)>,
     changes: Vec<Change>,
     /// Goes up when the server restarts, which ends all open watches.
     generation: u64,
@@ -419,6 +423,14 @@ impl FakeCluster {
             let log = state.log(namespace, pod);
             log.previous = std::mem::take(&mut log.lines);
             log.is_closed = false;
+        });
+    }
+
+    /// From now on, nothing listens on this port of a pod.
+    pub fn close_port(&self, namespace: &str, pod: &str, port: u16) {
+        self.shared.change(|state| {
+            let port = (namespace.to_owned(), pod.to_owned(), port);
+            state.closed_ports.insert(port);
         });
     }
 
@@ -871,10 +883,17 @@ impl Shared {
         let request = lines.next().transpose()?.unwrap_or_default();
         let mut wants_table = false;
         let mut length = 0;
+        let mut key = String::new();
         while let Some(line) = lines.next().transpose()?.filter(|line| !line.is_empty()) {
             wants_table |= line.contains("as=Table");
             if let Some(("content-length", value)) = line.to_lowercase().split_once(": ") {
                 length = value.parse().expect("a length");
+            }
+            // This one is not the same in lowercase.
+            if let Some((name, value)) = line.split_once(": ")
+                && name.eq_ignore_ascii_case("sec-websocket-key")
+            {
+                value.clone_into(&mut key);
             }
         }
         let mut words = request.split(' ');
@@ -947,6 +966,27 @@ impl Shared {
             .and_then(|rest| rest.strip_suffix("/log"));
         if let (Some(namespace), Some(pod)) = (namespace, log_of) {
             return self.answer_log(state, stream, namespace, pod, query);
+        }
+        let port_of = resource
+            .and_then(|resource| resource.strip_prefix("pods/"))
+            .and_then(|rest| rest.strip_suffix("/portforward"));
+        if let (Some(namespace), Some(pod)) = (namespace, port_of) {
+            let is_there = state
+                .pods
+                .contains_key(&(namespace.to_owned(), pod.to_owned()));
+            let mut parameters = query.split('&');
+            let port = parameters.find_map(|it| it.strip_prefix("ports="));
+            let port = port.expect("a port");
+            let port = port.parse().expect("one port");
+            let place = (namespace.to_owned(), pod.to_owned(), port);
+            let is_closed = state.closed_ports.contains(&place);
+            drop(state);
+            if !is_there {
+                let (status, answer) = failure("404 Not Found", "pods not found");
+                return respond(&mut stream, status, &answer);
+            }
+            websocket::accept(&mut stream, &key)?;
+            return answer_port(reader, stream, pod, port, is_closed);
         }
         if let Some(answer) = state.answer_discovery(path) {
             drop(state);
@@ -1172,6 +1212,33 @@ impl Shared {
         }
         Ok(())
     }
+}
+
+/// The program in the pod repeats what it hears, and says who it is.
+fn answer_port(
+    mut reader: BufReader<TcpStream>,
+    mut stream: TcpStream,
+    pod: &str,
+    port: u16,
+    is_closed: bool,
+) -> std::io::Result<()> {
+    let [low, high] = port.to_le_bytes();
+    // The first channel is for data, and the second one for errors.
+    websocket::write(&mut stream, &[0, low, high])?;
+    websocket::write(&mut stream, &[1, low, high])?;
+    if is_closed {
+        let message = format!(
+            "\u{1}error forwarding port {port} to pod {pod}: dial tcp4 127.0.0.1:{port}: connect: connection refused"
+        );
+        websocket::write(&mut stream, message.as_bytes())?;
+        return websocket::close(&mut stream);
+    }
+    while let Some(message) = websocket::read(&mut reader)? {
+        let heard = String::from_utf8_lossy(&message[1..]);
+        let answer = format!("\0{pod}:{port} heard {heard}");
+        websocket::write(&mut stream, answer.as_bytes())?;
+    }
+    websocket::close(&mut stream)
 }
 
 fn respond(stream: &mut TcpStream, status: &str, body: &str) -> std::io::Result<()> {

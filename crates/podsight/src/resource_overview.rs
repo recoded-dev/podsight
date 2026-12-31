@@ -10,7 +10,7 @@ use gpui_kit::{
     div,
     prelude::*,
 };
-use podsight_core::{Cell, Condition, Content, ResourceDetails};
+use podsight_core::{Cell, Condition, Content, ForwardTarget, ResourceDetails, ServicePort};
 
 use crate::{
     content_view::{Member, ingress_section, members_section, pods_section, service_sections},
@@ -78,7 +78,15 @@ impl DetailsView {
                     })),
             )
             .children(details.content.as_ref().map(|content| match content {
-                Content::Service(service) => service_sections(service, cx).into_any_element(),
+                Content::Service(service) => {
+                    let about = &self.about().resource;
+                    let target = |port: &ServicePort| {
+                        let pods = details.pods.as_ref().filter(|_| !self.is_deleted)?;
+                        ForwardTarget::of_service(about, pods, port)
+                    };
+                    let forwards = &self.shared.forwards;
+                    service_sections(service, target, forwards, cx).into_any_element()
+                }
                 Content::Ingress(ingress) => {
                     ingress_section(ingress, services, cx).into_any_element()
                 }

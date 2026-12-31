@@ -1,6 +1,5 @@
 use std::{
     collections::BTreeMap,
-    rc::Rc,
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -27,8 +26,8 @@ use gpui_kit::{
     px, rems,
 };
 use podsight_core::{
-    Backend, Cluster, ListSettings, PodRow, PodUsage, ResourceKind, ResourceRef, Watch, WatchState,
-    WatchedList, totals,
+    ListSettings, PodRow, PodUsage, ResourceKind, ResourceRef, Watch, WatchState, WatchedList,
+    totals,
 };
 
 use crate::{
@@ -36,10 +35,10 @@ use crate::{
     actions::Actions,
     details_pane::{DetailsPane, PaneEvent},
     item::Item,
-    kinds::Kinds,
     namespace_picker::NamespacePicker,
     preferences::{list_settings, remember_list},
     resource_table::{Clicked, EditRow, ResourceTable, Sorted},
+    shared::Shared,
     text::upper,
 };
 
@@ -49,9 +48,7 @@ const TICK: Duration = Duration::from_secs(30);
 /// A page with all resources of one kind, and the details of one next to them.
 pub struct ListView {
     kind: ResourceKind,
-    backend: Rc<Backend>,
-    cluster: Cluster,
-    kinds: Entity<Kinds>,
+    shared: Shared,
     namespaces: Entity<NamespacePicker>,
     /// The items in each chosen namespace, or in all of them under `None`.
     watched: BTreeMap<Option<String>, Watched>,
@@ -112,9 +109,7 @@ impl EventEmitter<ListEvent> for ListView {}
 impl ListView {
     pub fn new(
         kind: ResourceKind,
-        backend: Rc<Backend>,
-        cluster: Cluster,
-        kinds: Entity<Kinds>,
+        shared: Shared,
         namespaces: Entity<NamespacePicker>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -122,7 +117,13 @@ impl ListView {
         let settings = list_settings(&kind, cx);
         let table = cx.new(|cx| {
             let mut table = ResourceTable::new(kind.clone(), settings);
-            let actions = Actions::new(backend.clone(), cluster.clone(), kinds.clone());
+            let Shared {
+                backend,
+                cluster,
+                kinds,
+                ..
+            } = shared.clone();
+            let actions = Actions::new(backend, cluster, kinds);
             table.actions = Some(actions);
             TableState::new(table, window, cx)
                 .loop_selection(false)
@@ -186,9 +187,7 @@ impl ListView {
         ];
         let mut this = Self {
             kind,
-            backend,
-            cluster,
-            kinds,
+            shared,
             namespaces,
             watched: BTreeMap::new(),
             state: WatchState::Loading,
@@ -299,7 +298,8 @@ impl ListView {
     }
 
     fn watch(&self, place: Option<String>, cx: &Context<Self>) -> Watched {
-        let (backend, cluster, namespace) = (&self.backend, &self.cluster, place.as_deref());
+        let (backend, cluster, namespace) =
+            (&self.shared.backend, &self.shared.cluster, place.as_deref());
         let measuring = (self.is_about_pods() || self.is_about_namespaces()).then(|| {
             let mut usage = backend.watch_usage(cluster, namespace);
             let measured = place.clone();
@@ -525,10 +525,7 @@ impl ListView {
         cx: &mut Context<Self>,
     ) -> Details {
         let row = about.clone();
-        let view = cx.new(|cx| {
-            let (backend, cluster) = (&self.backend, &self.cluster);
-            DetailsPane::new(backend, cluster, &self.kinds, about.into(), window, cx)
-        });
+        let view = cx.new(|cx| DetailsPane::new(&self.shared, about.into(), window, cx));
         Details {
             _events: cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                 PaneEvent::Close => this.close(window, cx),

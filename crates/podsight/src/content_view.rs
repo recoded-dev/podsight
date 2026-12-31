@@ -3,7 +3,7 @@
 use std::{sync::Arc, time::SystemTime};
 
 use gpui_kit::{
-    App, Context, IntoElement, ParentElement, Role, SharedString, Styled,
+    App, Context, Div, Entity, IntoElement, ParentElement, Role, SharedString, Styled,
     base::TestSupportExt,
     component::{
         ActiveTheme, IconName, Sizable, StyledExt,
@@ -14,12 +14,13 @@ use gpui_kit::{
     prelude::*,
 };
 use podsight_core::{
-    Entry, Health, Ingress, PodRow, ResourceKind, ResourceRef, ResourceRow, Service, WatchState,
-    WatchedList,
+    Entry, ForwardTarget, Health, Ingress, PodRow, ResourceKind, ResourceRef, ResourceRow, Service,
+    ServicePort, WatchState, WatchedList,
 };
 
 use crate::{
     details_view::DetailsView,
+    forwards::{Forwards, forward_button},
     link::link,
     overview::section,
     status::status_label,
@@ -31,7 +32,13 @@ const LONGEST: usize = 5000;
 /// A Service or a node can have hundreds.
 const MOST_MEMBERS: usize = 100;
 
-pub fn service_sections(service: &Service, cx: &App) -> impl IntoElement + use<> {
+/// `target` says what to forward for a port, if that is possible.
+pub fn service_sections(
+    service: &Service,
+    target: impl Fn(&ServicePort) -> Option<ForwardTarget>,
+    forwards: &Entity<Forwards>,
+    cx: &App,
+) -> Div {
     let muted = cx.theme().muted_foreground;
     let reach = service.reach.iter().enumerate();
     let reach = section("How to reach it", cx).children(reach.map(|(place, sentence)| {
@@ -43,15 +50,24 @@ pub fn service_sections(service: &Service, cx: &App) -> impl IntoElement + use<>
     }));
     let ports = service.ports.iter().enumerate().map(|(place, port)| {
         let leads = format!("{} → port {} of its pods", port.port, port.target);
+        let forward = target(port).map(|target| forward_button(forwards, target, cx));
+        let (buttons, problem) = forward.unzip();
         div()
             .id(("port", place))
+            .role(Role::Group)
             .test_support()
             .aria_label(format!("{leads}, {}", port.about))
-            .h_flex()
-            .flex_wrap()
-            .gap_x_3()
-            .child(leads)
-            .child(div().text_sm().text_color(muted).child(port.about.clone()))
+            .v_flex()
+            .child(
+                div()
+                    .h_flex()
+                    .flex_wrap()
+                    .gap_x_3()
+                    .child(leads)
+                    .child(div().text_sm().text_color(muted).child(port.about.clone()))
+                    .children(buttons),
+            )
+            .children(problem.flatten())
     });
     div()
         .v_flex()

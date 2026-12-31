@@ -25,6 +25,7 @@ use crate::{
     confirm::discard_edits,
     details_pane::{DetailsPane, PaneEvent},
     details_view::DetailsView,
+    forwards::forwards_button,
     kind_groups::{KindGroup, group_kinds},
     kinds::Kinds,
     list_view::{ListEvent, ListView},
@@ -33,6 +34,7 @@ use crate::{
     namespace_picker::{NamespacePicker, Picked},
     palette::{Choice, Place},
     read_only::explanation,
+    shared::Shared,
     yaml_view::ReviewChanges,
 };
 
@@ -80,10 +82,8 @@ pub fn bind_keys(cx: &mut App) {
 /// One connected cluster: the sidebar, a page with a list for each kind of
 /// resource, and tabs with details.
 pub struct ClusterView {
-    backend: Rc<Backend>,
-    cluster: Cluster,
+    shared: Shared,
     namespaces: Entity<NamespacePicker>,
-    kinds: Entity<Kinds>,
     /// The pages that were opened so far, by the key of their kind. The one
     /// with pods is always there and always current, because the strip with
     /// workspaces shows whether something is wrong.
@@ -96,7 +96,7 @@ pub struct ClusterView {
     front: Option<usize>,
     /// Gets the focus when the user clicks next to everything else.
     focus: FocusHandle,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 struct Page {
@@ -147,7 +147,7 @@ impl ClusterView {
         cluster.set_read_only(shown.is_read_only);
         let chosen = shown.namespaces;
         let namespaces = cx.new(|cx| NamespacePicker::new(&backend, &cluster, chosen, window, cx));
-        let kinds = cx.new(|cx| Kinds::new(backend.clone(), cluster.clone(), cx));
+        let shared = Shared::new(backend, cluster, cx);
         let mut this = Self {
             _subscriptions: [
                 cx.subscribe_in(
@@ -167,15 +167,14 @@ impl ClusterView {
                 ),
                 cx.observe_window_activation(window, |this, window, cx| {
                     if window.is_window_active() {
-                        this.kinds.update(cx, Kinds::ask_if_old);
+                        this.shared.kinds.update(cx, Kinds::ask_if_old);
                     }
                 }),
-                cx.observe(&kinds, |_, _, cx| cx.notify()),
+                cx.observe(&shared.kinds, |_, _, cx| cx.notify()),
+                cx.observe(&shared.forwards, |_, _, cx| cx.notify()),
             ],
-            backend,
-            cluster,
+            shared,
             namespaces,
-            kinds,
             pages: BTreeMap::new(),
             page: ResourceKind::pod().key(),
             tabs: Vec::new(),
@@ -189,18 +188,8 @@ impl ClusterView {
 
     fn add_page(&mut self, kind: &ResourceKind, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| {
-            let (backend, cluster) = (self.backend.clone(), self.cluster.clone());
             let namespaces = self.namespaces.clone();
-            let kinds = self.kinds.clone();
-            ListView::new(
-                kind.clone(),
-                backend,
-                cluster,
-                kinds,
-                namespaces,
-                window,
-                cx,
-            )
+            ListView::new(kind.clone(), self.shared.clone(), namespaces, window, cx)
         });
         let page = Page {
             _subscriptions: [
@@ -222,9 +211,9 @@ impl ClusterView {
                         let shown = Shown {
                             kind: this.page().read(cx).kind().clone(),
                             namespaces: this.namespaces.read(cx).chosen(cx).clone(),
-                            is_read_only: this.cluster.is_read_only(),
+                            is_read_only: this.shared.cluster.is_read_only(),
                         };
-                        let context = this.cluster.context().to_owned();
+                        let context = this.shared.cluster.context().to_owned();
                         this.leave(ClusterEvent::Reconnect { context, shown }, window, cx);
                     }
                 }),
@@ -267,7 +256,7 @@ impl ClusterView {
             let (name, what) = (about.name().to_owned(), about.what_and_where());
             choices.push(Choice::new(Place::Tab(place), name, what));
         }
-        let mut groups = group_kinds(self.kinds.read(cx).all());
+        let mut groups = group_kinds(self.shared.kinds.read(cx).all());
         groups.reverse();
         // Goes through them in the order of the sidebar.
         while let Some(group) = groups.pop() {
@@ -335,7 +324,7 @@ impl ClusterView {
     }
 
     pub fn cluster_name(&self) -> SharedString {
-        self.cluster.context().into()
+        self.shared.cluster.context().into()
     }
 
     pub fn summary(&self, cx: &App) -> Summary {
@@ -395,10 +384,7 @@ impl ClusterView {
         cx: &mut Context<Self>,
     ) {
         if self.tab_of(about, cx).is_none() {
-            let view = cx.new(|cx| {
-                let (backend, cluster) = (&self.backend, &self.cluster);
-                DetailsPane::new(backend, cluster, &self.kinds, about.clone(), window, cx)
-            });
+            let view = cx.new(|cx| DetailsPane::new(&self.shared, about.clone(), window, cx));
             self.add_tab(view, window, cx);
             cx.notify();
         }
@@ -627,7 +613,7 @@ impl ClusterView {
 
     fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let context = self.cluster_name();
-        let kinds = self.kinds.read(cx);
+        let kinds = self.shared.kinds.read(cx);
         Sidebar::new("sidebar")
             .collapsible(SidebarCollapsible::None)
             // Fits PersistentVolumeClaims.
@@ -697,7 +683,7 @@ impl ClusterView {
                                 .small()
                                 .label("Try again")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.kinds.update(cx, Kinds::ask);
+                                    this.shared.kinds.update(cx, Kinds::ask);
                                 })),
                         ),
                 )
@@ -713,8 +699,8 @@ impl ClusterView {
             // Lines the icon up with the name.
             .ml(rems(-0.25))
             .text_color(cx.theme().muted_foreground);
-        if self.cluster.is_read_only() {
-            let cluster = self.cluster.clone();
+        if self.shared.cluster.is_read_only() {
+            let cluster = self.shared.cluster.clone();
             let button = button.icon(assets::IconName::Lock).label("Read-only");
             return Popover::new("lock-explanation")
                 .trigger(button)
@@ -734,7 +720,7 @@ impl ClusterView {
             .label("Changes allowed")
             .tooltip("PodSight asks before each change. Click to make this read-only.")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.cluster.set_read_only(true);
+                this.shared.cluster.set_read_only(true);
                 cx.notify();
             }))
             .into_any_element()
@@ -849,7 +835,8 @@ impl Render for ClusterView {
                                     .child(Icon::new(status_icon).xsmall())
                                     .child(status),
                             )
-                            .right(format!("Kubernetes {}", self.cluster.version())),
+                            .left(div().children(forwards_button(&self.shared.forwards, cx)))
+                            .right(format!("Kubernetes {}", self.shared.cluster.version())),
                     ),
             )
     }
