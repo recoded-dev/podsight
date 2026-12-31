@@ -44,7 +44,7 @@ pub use explain::{Explanation, explain};
 pub use health::Health;
 pub use kinds::{FoundKind, ResourceKind, ResourceRef};
 pub use links::Link;
-pub use logs::{LogLines, LogNews, LogSource, LogState, LogStream};
+pub use logs::{LogChoice, LogLines, LogNews, LogSource, LogState, LogStream};
 pub use manifest::Manifest;
 pub use pods::PodRow;
 pub use resource_details::{Condition, ResourceDetails};

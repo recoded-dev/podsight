@@ -1,4 +1,4 @@
-use std::{rc::Rc, sync::Arc};
+use std::{cmp::Reverse, collections::BTreeSet, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable, IntoElement,
@@ -16,8 +16,8 @@ use gpui_kit::{
     rems,
 };
 use podsight_core::{
-    Backend, Cluster, ContainerRole, ContainerState, LogLines, LogNews, LogSource, LogState,
-    LogStream, PodDetails,
+    Backend, Cluster, Container, ContainerRole, ContainerState, LogChoice, LogLines, LogNews,
+    LogSource, LogState, LogStream, PodDetails, PodFilter, WatchState, WatchedList,
 };
 
 use crate::{cluster_view::ClearLogs, text::read_only_editor};
@@ -26,17 +26,24 @@ use crate::{cluster_view::ClearLogs, text::read_only_editor};
 /// a small difference.
 const END: f64 = 2.;
 
-/// What the containers of a pod write. Follows the end, but keeps still while
-/// the user reads something above it, selects text or searches.
+/// How many pods to read at the same time. Each container takes a connection,
+/// and nobody can follow what hundreds of them write.
+const MOST_PODS: usize = 20;
+
+/// What the containers of a pod write, or those of all pods of a workload.
+/// Follows the end, but keeps still while the user reads something above it,
+/// selects text or searches.
 pub struct LogView {
     backend: Rc<Backend>,
     cluster: Cluster,
     /// Shows nothing else, for a tab about one container.
     only: Option<String>,
-    /// Missing until the pod is loaded.
-    pod: Option<Arc<PodDetails>>,
+    /// Set for a workload. Then each line says which pod wrote it.
+    workload: Option<Workload>,
+    /// Missing until they are loaded.
+    pods: Option<Vec<Arc<PodDetails>>>,
     /// What is on screen.
-    source: Option<LogSource>,
+    choice: Option<LogChoice>,
     stream: Option<Following>,
     state: LogState,
     editor: Entity<EditorState>,
@@ -51,6 +58,15 @@ pub struct LogView {
     size: Size<Pixels>,
     focus: FocusHandle,
     _scrolled: Subscription,
+}
+
+struct Workload {
+    filter: PodFilter,
+    /// Whether the pods are up to date.
+    state: WatchState,
+    /// How many pods there are, also those that are not read.
+    count: usize,
+    _watching: Task<()>,
 }
 
 struct Following {
@@ -71,8 +87,9 @@ impl LogView {
             backend: backend.clone(),
             cluster: cluster.clone(),
             only,
-            pod: None,
-            source: None,
+            workload: None,
+            pods: None,
+            choice: None,
             stream: None,
             state: LogState::Loading,
             count: 0,
@@ -87,40 +104,117 @@ impl LogView {
         }
     }
 
-    /// Call this with everything new about the pod.
-    pub fn set_pod(&mut self, pod: &Arc<PodDetails>, window: &mut Window, cx: &mut Context<Self>) {
-        self.pod = Some(pod.clone());
-        if self.source.is_none()
-            && let Some(container) = match &self.only {
-                Some(name) => pod.container(name),
-                None => pod.container_to_read(),
-            }
+    /// Reads all pods of a workload together, also those that it makes later.
+    pub fn read_workload(
+        &mut self,
+        filter: &PodFilter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .workload
+            .as_ref()
+            .is_some_and(|it| it.filter == *filter)
         {
-            let source = LogSource {
-                containers: vec![container.name.clone()],
-                is_previous: false,
-            };
-            self.show(source, window, cx);
+            return;
         }
-        // A container for debugging can be added while the pod runs.
-        if let Some(source) = &self.source
-            && source.containers.len() > 1
-            && source.containers != names(pod)
-        {
-            let source = LogSource {
-                containers: names(pod),
-                ..source.clone()
-            };
-            self.show(source, window, cx);
+        let mut watch = self.backend.watch_details_of(&self.cluster, filter);
+        self.workload = Some(Workload {
+            filter: filter.clone(),
+            state: WatchState::Loading,
+            count: 0,
+            _watching: cx.spawn_in(window, async move |this, cx| {
+                while let Some(list) = watch.next().await {
+                    let update = this.update_in(cx, |this, window, cx| {
+                        this.receive_pods(list, window, cx);
+                    });
+                    if update.is_err() {
+                        return;
+                    }
+                }
+            }),
+        });
+        cx.notify();
+    }
+
+    fn receive_pods(
+        &mut self,
+        list: WatchedList<PodDetails>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workload) = &mut self.workload else {
+            return;
+        };
+        let is_live = list.state == WatchState::Live;
+        let was_live = std::mem::replace(&mut workload.state, list.state) == WatchState::Live;
+        // Until it is live, the list can be empty while there are pods.
+        if is_live {
+            workload.count = list.items.len();
+            let known = self.pods.as_deref().unwrap_or_default();
+            let pods = pods_to_read(list.items, known);
+            self.set_pods(pods, window, cx);
+            if !was_live {
+                self.resume();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Call this with everything new about the pod, or about all of them.
+    pub fn set_pods(
+        &mut self,
+        pods: Vec<Arc<PodDetails>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let names = names(&pods);
+        let first = pods.first().and_then(|pod| match &self.only {
+            Some(name) => pod.container(name),
+            None => pod.container_to_read(),
+        });
+        let first = first.map(|container| container.name.clone());
+        self.pods = Some(pods);
+        match &mut self.choice {
+            // A container for debugging can be added while the pod runs.
+            Some(choice) if choice.containers.len() > 1 && names.len() > 1 => {
+                choice.containers = names;
+            }
+            Some(_) => {}
+            None => {
+                if let Some(first) = first {
+                    let choice = LogChoice {
+                        containers: vec![first],
+                        is_previous: false,
+                    };
+                    self.show(choice, window, cx);
+                }
+            }
         }
         if let Some(following) = &self.stream {
-            for container in &pod.containers {
+            following.stream.set_sources(self.sources());
+            let pods = self.pods.iter().flatten();
+            for (pod, container) in pods.flat_map(|pod| {
+                let containers = pod.containers.iter();
+                containers.map(move |container| (&pod.row.name, container))
+            }) {
                 if container.state == ContainerState::Running {
-                    following.stream.container_runs(&container.name);
+                    following.stream.container_runs(pod, &container.name);
                 }
             }
         }
         cx.notify();
+    }
+
+    /// The chosen containers of all pods.
+    fn sources(&self) -> Vec<LogSource> {
+        let pods = self.pods.iter().flatten().map(|pod| &**pod);
+        let containers = self.choice.as_ref().map(|choice| &*choice.containers);
+        LogSource::of(
+            pods,
+            containers.unwrap_or_default(),
+            self.workload.is_some(),
+        )
     }
 
     /// Asks for the logs again, because the connection may be dead.
@@ -130,18 +224,19 @@ impl LogView {
         }
     }
 
-    pub fn show(&mut self, source: LogSource, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pod) = &self.pod else {
+    pub fn show(&mut self, choice: LogChoice, window: &mut Window, cx: &mut Context<Self>) {
+        let pod = self.pods.as_ref().and_then(|pods| pods.first());
+        let Some(namespace) = pod.map(|pod| pod.row.namespace.clone()) else {
             return;
         };
-        let row = &pod.row;
+        let is_previous = choice.is_previous;
+        self.choice = Some(choice);
         let stream = Rc::new(self.backend.follow_logs(
             &self.cluster,
-            &row.namespace,
-            &row.name,
-            source.clone(),
+            &namespace,
+            self.sources(),
+            is_previous,
         ));
-        self.source = Some(source);
         self.state = LogState::Loading;
         self.count = 0;
         self.held = LogLines::default();
@@ -204,8 +299,8 @@ impl LogView {
     }
 
     fn show_earlier(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(source) = self.source.clone() {
-            self.show(source, window, cx);
+        if let Some(choice) = self.choice.clone() {
+            self.show(choice, window, cx);
         }
     }
 
@@ -278,10 +373,12 @@ impl LogView {
     }
 
     fn toolbar(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let containers = self.pod.iter().flat_map(|pod| &pod.containers);
         let is_offered = |name: &str| self.only.as_ref().is_none_or(|only| only == name);
+        let mut offered = BTreeSet::new();
+        let containers = self.containers();
         let containers: Vec<_> = containers
-            .filter(|container| is_offered(&container.name))
+            // Most pods of a workload have the same ones.
+            .filter(|container| is_offered(&container.name) && offered.insert(&container.name))
             .map(|container| {
                 let name = SharedString::from(container.name.clone());
                 let title = match container.role {
@@ -292,22 +389,21 @@ impl LogView {
                 (name, title)
             })
             .collect();
-        let source = self.source.clone()?;
-        let shows_all = source.containers.len() > 1;
+        let choice = self.choice.clone()?;
+        let shows_several = self.shows_several();
         // Kubernetes only has an earlier run after the container started again.
-        let has_previous = source.is_previous
-            || self.pod.iter().any(|pod| {
-                let mut containers = pod.containers.iter();
-                containers.any(|it| source.containers.contains(&it.name) && it.restarts > 0)
-            });
+        let has_previous = choice.is_previous
+            || self
+                .containers()
+                .any(|it| choice.containers.contains(&it.name) && it.restarts > 0);
         let lines = match self.count {
             1 => "1 line".to_owned(),
             count => format!("{} lines", grouped(count)),
         };
         let status = match &self.state {
             LogState::Loading => "Loading…".to_owned(),
-            LogState::Ended if self.count > 0 && !source.is_previous => {
-                let who = if shows_all {
+            LogState::Ended if self.count > 0 && !choice.is_previous => {
+                let who = if shows_several {
                     "All containers"
                 } else {
                     "The container"
@@ -317,20 +413,27 @@ impl LogView {
             _ if self.count > 0 || self.is_cleared => lines,
             _ => String::new(),
         };
+        let read = self.pods.as_ref().map_or(0, Vec::len);
+        let status = match &self.workload {
+            Some(workload) if workload.count > read => {
+                format!("Only {read} of {} pods. {status}", workload.count)
+            }
+            _ => status,
+        };
         if containers.len() < 2 && !has_previous && status.is_empty() {
             return None;
         }
-        let current = match source.containers.as_slice() {
+        let current = match choice.containers.as_slice() {
             [container] => format!("Container: {container}"),
             _ => "All containers".to_owned(),
         };
-        let chosen = source.containers.clone();
+        let chosen = choice.containers.clone();
         let this = cx.weak_entity();
-        let choose = move |source: LogSource| {
+        let choose = move |choice: LogChoice| {
             let this = this.clone();
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                let source = source.clone();
-                this.update(cx, |this, cx| this.show(source, window, cx))
+                let choice = choice.clone();
+                this.update(cx, |this, cx| this.show(choice, window, cx))
                     .ok();
             }
         };
@@ -354,7 +457,7 @@ impl LogView {
                             let item = |title: SharedString, containers: Vec<String>| {
                                 PopupMenuItem::new(title)
                                     .checked(containers == chosen)
-                                    .on_click(choose(LogSource {
+                                    .on_click(choose(LogChoice {
                                         containers,
                                         is_previous: false,
                                     }))
@@ -381,14 +484,14 @@ impl LogView {
                     Button::new("log-run")
                         .outline()
                         .small()
-                        .label(name(source.is_previous))
+                        .label(name(choice.is_previous))
                         .dropdown_caret(true)
                         .dropdown_menu(move |menu, _, _| {
                             [false, true].into_iter().fold(menu, |menu, is_previous| {
-                                let containers = source.containers.clone();
+                                let containers = choice.containers.clone();
                                 let item = PopupMenuItem::new(name(is_previous))
-                                    .checked(is_previous == source.is_previous)
-                                    .on_click(choose_run(LogSource {
+                                    .checked(is_previous == choice.is_previous)
+                                    .on_click(choose_run(LogChoice {
                                         containers,
                                         is_previous,
                                     }));
@@ -429,11 +532,30 @@ impl LogView {
         Some(toolbar)
     }
 
+    fn containers(&self) -> impl Iterator<Item = &Container> {
+        self.pods.iter().flatten().flat_map(|pod| &pod.containers)
+    }
+
+    /// Whether more than one container writes these logs.
+    fn shows_several(&self) -> bool {
+        let choice = self.choice.as_ref();
+        self.workload.is_some() || choice.is_some_and(|choice| choice.containers.len() > 1)
+    }
+
     /// Says why nothing new arrives.
     fn problem(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let (LogState::Reconnecting { message } | LogState::Stopped { message }) = &self.state
-        else {
-            return None;
+        let workload = self.workload.as_ref().map(|workload| &workload.state);
+        let message = match (&self.state, workload) {
+            (LogState::Reconnecting { message } | LogState::Stopped { message }, _)
+            | (
+                _,
+                Some(
+                    WatchState::Reconnecting { message }
+                    | WatchState::Stopped { message }
+                    | WatchState::Incomplete { message },
+                ),
+            ) => message,
+            _ => return None,
         };
         let title = if self.count > 0 {
             "These logs may be out of date"
@@ -463,19 +585,23 @@ impl LogView {
         if self.count > 0 {
             return None;
         }
-        let source = self.source.as_ref();
-        let shows_all = source.is_some_and(|source| source.containers.len() > 1);
+        if self.workload.is_some() && self.pods.as_ref().is_some_and(Vec::is_empty) {
+            return Some("There are no pods now, so nothing writes logs.".into());
+        }
+        let shows_several = self.shows_several();
         Some(match &self.state {
             LogState::Live if self.is_cleared => "Cleared. New lines appear here.".into(),
             _ if self.is_cleared => "Cleared.".into(),
-            LogState::Live if shows_all => "The containers have not written anything yet.".into(),
+            LogState::Live if shows_several => {
+                "The containers have not written anything yet.".into()
+            }
             LogState::Live => "The container has not written anything yet.".into(),
-            LogState::Ended if shows_all => {
+            LogState::Ended if shows_several => {
                 "The containers stopped without writing anything.".into()
             }
             LogState::Ended => "The container stopped without writing anything.".into(),
             LogState::NoLogs { message } => {
-                let is_previous = self.source.as_ref().is_some_and(|it| it.is_previous);
+                let is_previous = self.choice.as_ref().is_some_and(|it| it.is_previous);
                 let title = if is_previous {
                     "Kubernetes no longer has these logs."
                 } else {
@@ -490,9 +616,27 @@ impl LogView {
     }
 }
 
-fn names(pod: &PodDetails) -> Vec<String> {
-    let containers = pod.containers.iter();
-    containers.map(|container| container.name.clone()).collect()
+/// Those of all containers, each once.
+fn names(pods: &[Arc<PodDetails>]) -> Vec<String> {
+    let mut names = Vec::new();
+    for container in pods.iter().flat_map(|pod| &pod.containers) {
+        if !names.contains(&container.name) {
+            names.push(container.name.clone());
+        }
+    }
+    names
+}
+
+/// Keeps reading the same pods if there are too many, and prefers new ones for
+/// the free places.
+fn pods_to_read(mut pods: Vec<Arc<PodDetails>>, known: &[Arc<PodDetails>]) -> Vec<Arc<PodDetails>> {
+    if pods.len() > MOST_PODS {
+        let known: BTreeSet<_> = known.iter().map(|pod| &pod.uid).collect();
+        pods.sort_by_key(|pod| (!known.contains(&pod.uid), Reverse(pod.row.created)));
+        pods.truncate(MOST_PODS);
+        pods.sort_by(|a, b| a.row.name.cmp(&b.row.name));
+    }
+    pods
 }
 
 /// Such as `10,000`.

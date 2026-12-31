@@ -6,7 +6,10 @@
 use std::{
     collections::{HashSet, VecDeque},
     pin::pin,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -15,35 +18,92 @@ use futures_util::{
     future::{Either, select},
 };
 use k8s_openapi::{api::core::v1::Pod, jiff::Timestamp};
-use kube::{Api, Client, api::LogParams};
+use kube::{Api, api::LogParams};
 use tokio::{
-    runtime::Runtime,
+    runtime::Handle,
     sync::Notify,
-    task::JoinHandle,
-    time::{Instant, timeout, timeout_at},
+    task::AbortHandle,
+    time::{Instant, sleep, timeout, timeout_at},
 };
 
 use crate::{
-    Error, Result,
+    Error, PodDetails, Result,
     watch::{PACE, REFUSALS, RETRY_SECONDS},
 };
 
-/// How many lines to load at first.
-const FIRST_LINES: i64 = 1_000;
+/// How many lines of each container to load at first. Fewer if there are many
+/// containers, because only [`LogLines::MAX`] are kept.
+const FIRST_LINES: usize = 1_000;
+const FEWEST_FIRST_LINES: usize = 100;
+/// How long to wait for the first lines of every container. One on a node that
+/// doesn't answer shouldn't keep the others from the screen.
+const PATIENCE: Duration = Duration::from_secs(3);
 /// Longer lines are cut, because one of many megabytes would freeze the app.
 const MAX_LINE_BYTES: usize = 10_000;
 /// A container that stopped usually starts again, or the connection only
 /// reached its maximum age. So look once more after this time.
 const SECOND_LOOK: Duration = Duration::from_secs(2);
 
-/// Which of a pod's logs to read. Kubernetes keeps those of two runs of each
+/// Which logs of a pod to look at. Kubernetes keeps those of two runs of each
 /// container.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LogSource {
-    /// With several, each line starts with the name of its container.
+pub struct LogChoice {
     pub containers: Vec<String>,
     /// From before the containers were last started again.
     pub is_previous: bool,
+}
+
+/// A container whose logs to read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogSource {
+    pod: String,
+    container: String,
+    /// What each line starts with, to tell it from those of others.
+    prefix: String,
+}
+
+impl LogSource {
+    /// These containers of the pods. A pod that doesn't have one is left out.
+    /// Lines start with the name of the container if there are several, and
+    /// with that of the pod if `names_pods` is set.
+    pub fn of<'a>(
+        pods: impl IntoIterator<Item = &'a PodDetails>,
+        containers: &[String],
+        names_pods: bool,
+    ) -> Vec<Self> {
+        let pods: Vec<_> = pods.into_iter().collect();
+        let longest = |names: &mut dyn Iterator<Item = usize>| names.max().unwrap_or(0);
+        let pod_width = longest(&mut pods.iter().map(|pod| pod.short_name().len()));
+        let width = longest(&mut containers.iter().map(String::len));
+        let mut sources = Vec::new();
+        for pod in pods {
+            for name in containers {
+                if pod.container(name).is_none() {
+                    continue;
+                }
+                let mut prefix = String::new();
+                if names_pods {
+                    prefix += &format!("{:pod_width$} ", pod.short_name());
+                }
+                if containers.len() > 1 {
+                    prefix += &format!("{name:width$} ");
+                }
+                if !prefix.is_empty() {
+                    prefix += "| ";
+                }
+                sources.push(Self {
+                    pod: pod.row.name.clone(),
+                    container: name.clone(),
+                    prefix,
+                });
+            }
+        }
+        sources
+    }
+
+    fn is_same(&self, other: &Self) -> bool {
+        self.pod == other.pod && self.container == other.container
+    }
 }
 
 /// The newest lines, oldest first. Drops the oldest ones above a maximum.
@@ -108,41 +168,53 @@ pub struct LogNews {
     pub state: LogState,
 }
 
-/// Follows the logs of some containers of a pod until it is dropped.
+/// Follows the logs of some containers until it is dropped.
 #[must_use = "dropping a LogStream stops it"]
 pub struct LogStream {
     shared: Arc<Shared>,
-    tasks: Vec<JoinHandle<()>>,
+    runtime: Handle,
+    api: Api<Pod>,
+    is_previous: bool,
+    /// How long the cluster may take to answer.
+    limit: Duration,
+    tasks: Mutex<Vec<AbortHandle>>,
 }
 
 struct Shared {
-    news: Mutex<Vec<ContainerNews>>,
+    followed: Mutex<Vec<Arc<Followed>>>,
     changed: Notify,
-    /// For each container, in the same order.
-    resume: Vec<Notify>,
+    /// Whether to show what there is, without the first lines of the others.
+    is_waiting_over: AtomicBool,
 }
 
-impl Shared {
-    fn news(&self) -> MutexGuard<'_, Vec<ContainerNews>> {
-        self.news.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+/// One container, shared with the task that follows it.
+struct Followed {
+    source: LogSource,
+    resume: Notify,
+    /// Its pod doesn't exist anymore, so nothing follows after the last lines.
+    is_gone: AtomicBool,
+    news: Mutex<News>,
 }
 
-struct ContainerNews {
-    container: String,
-    /// What each line starts with.
-    prefix: String,
+struct News {
     /// With the newest time so far, so that sorting by it never changes the
     /// order within one container.
     lines: VecDeque<(Option<Timestamp>, String)>,
     state: LogState,
+    /// The task has ended, because the pod is gone.
+    is_done: bool,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Puts the lines of all containers in the order in which they were written.
-fn merge(news: &mut [ContainerNews]) -> LogLines {
+fn merge(followed: &[Arc<Followed>]) -> LogLines {
     let mut all = Vec::new();
-    for news in news {
-        let prefix = &news.prefix;
+    for followed in followed {
+        let prefix = &followed.source.prefix;
+        let mut news = lock(&followed.news);
         let lines = news.lines.drain(..);
         all.extend(lines.map(|(at, line)| (at, format!("{prefix}{line}"))));
     }
@@ -156,22 +228,95 @@ fn merge(news: &mut [ContainerNews]) -> LogLines {
 
 /// The state of all containers together. Problems come first, and otherwise
 /// one container that writes is enough to be live.
-fn combine<'a>(states: impl Iterator<Item = &'a LogState> + Clone) -> LogState {
+fn combine<'a>(states: impl IntoIterator<Item = &'a LogState>) -> LogState {
     let rank = |state: &LogState| match state {
-        LogState::Loading => 0,
-        LogState::Stopped { .. } => 1,
-        LogState::Reconnecting { .. } => 2,
-        LogState::Live => 3,
+        LogState::Stopped { .. } => 0,
+        LogState::Reconnecting { .. } => 1,
+        LogState::Live => 2,
+        LogState::Loading => 3,
         LogState::Ended => 4,
         LogState::NoLogs { .. } => 5,
     };
-    states
-        .min_by_key(|state| rank(state))
-        .cloned()
-        .unwrap_or_default()
+    let first = states.into_iter().min_by_key(|state| rank(state));
+    // All pods are gone.
+    first.cloned().unwrap_or(LogState::Ended)
 }
 
 impl LogStream {
+    pub(crate) fn new(runtime: Handle, api: Api<Pod>, is_previous: bool, limit: Duration) -> Self {
+        let shared = Arc::new(Shared {
+            followed: Mutex::default(),
+            changed: Notify::new(),
+            is_waiting_over: AtomicBool::new(false),
+        });
+        let waiting = shared.clone();
+        let patience = runtime.spawn(async move {
+            sleep(PATIENCE).await;
+            waiting.is_waiting_over.store(true, Ordering::Relaxed);
+            waiting.changed.notify_one();
+        });
+        Self {
+            shared,
+            runtime,
+            api,
+            is_previous,
+            limit,
+            tasks: Mutex::new(vec![patience.abort_handle()]),
+        }
+    }
+
+    /// Follows these containers from now on. Those that were followed already
+    /// continue where they are. The others are gone, so their last lines still
+    /// arrive, and nothing after that.
+    pub fn set_sources(&self, sources: Vec<LogSource>) {
+        let mut followed = lock(&self.shared.followed);
+        for followed in followed.iter() {
+            if !sources.iter().any(|it| it.is_same(&followed.source)) {
+                followed.is_gone.store(true, Ordering::Relaxed);
+                // Otherwise it is still reading, and stops at the end.
+                if lock(&followed.news).state != LogState::Live {
+                    followed.resume.notify_one();
+                }
+            }
+        }
+        let first_lines = LogLines::MAX / sources.len().max(1);
+        let first_lines = first_lines.clamp(FEWEST_FIRST_LINES, FIRST_LINES);
+        let mut tasks = lock(&self.tasks);
+        tasks.retain(|task| !task.is_finished());
+        for source in sources {
+            let is_followed = |it: &Arc<Followed>| {
+                it.source.is_same(&source) && !it.is_gone.load(Ordering::Relaxed)
+            };
+            if followed.iter().any(is_followed) {
+                continue;
+            }
+            let new = Arc::new(Followed {
+                source,
+                resume: Notify::new(),
+                is_gone: AtomicBool::new(false),
+                news: Mutex::new(News {
+                    lines: VecDeque::new(),
+                    state: LogState::Loading,
+                    is_done: false,
+                }),
+            });
+            let follower = Follower {
+                api: self.api.clone(),
+                is_previous: self.is_previous,
+                first_lines,
+                limit: self.limit,
+                shared: self.shared.clone(),
+                followed: new.clone(),
+                newest: None,
+                recent: HashSet::new(),
+                repeats: HashSet::new(),
+                live_since: None,
+            };
+            followed.push(new);
+            tasks.push(self.runtime.spawn(follower.run()).abort_handle());
+        }
+    }
+
     /// Waits for new lines or another state. If nobody asks for a while, only
     /// the newest lines are kept.
     ///
@@ -179,33 +324,47 @@ impl LogStream {
     pub async fn next(&self) -> LogNews {
         loop {
             self.shared.changed.notified().await;
-            let mut news = self.shared.news();
-            let state = combine(news.iter().map(|news| &news.state));
+            let mut followed = lock(&self.shared.followed);
+            let states: Vec<_> = followed
+                .iter()
+                .filter(|it| !it.is_gone.load(Ordering::Relaxed))
+                .map(|it| lock(&it.news).state.clone())
+                .collect();
             // Wait for the first lines of every container, because the ones
             // that come first may not be the oldest.
-            if state != LogState::Loading {
-                let lines = merge(&mut news);
-                return LogNews { lines, state };
+            if states.contains(&LogState::Loading)
+                && !self.shared.is_waiting_over.load(Ordering::Relaxed)
+            {
+                continue;
             }
+            self.shared.is_waiting_over.store(true, Ordering::Relaxed);
+            // Before the lines are taken, so none of the last ones get lost.
+            let done: Vec<_> = followed.iter().map(|it| lock(&it.news).is_done).collect();
+            let lines = merge(&followed);
+            let mut done = done.into_iter();
+            followed.retain(|_| !done.next().unwrap_or(false));
+            let state = combine(&states);
+            return LogNews { lines, state };
         }
     }
 
     /// Asks for all logs again, from where they ended. For when the connection
     /// may have died without a word.
     pub fn resume(&self) {
-        for resume in &self.shared.resume {
-            resume.notify_one();
+        for followed in lock(&self.shared.followed).iter() {
+            followed.resume.notify_one();
         }
     }
 
     /// Call this when a container runs. If its logs had ended, or had not
     /// started, they continue.
-    pub fn container_runs(&self, container: &str) {
-        let news = self.shared.news();
-        for (news, resume) in news.iter().zip(&self.shared.resume) {
-            let has_ended = matches!(news.state, LogState::Ended | LogState::NoLogs { .. });
-            if news.container == container && has_ended {
-                resume.notify_one();
+    pub fn container_runs(&self, pod: &str, container: &str) {
+        for followed in lock(&self.shared.followed).iter() {
+            let source = &followed.source;
+            let is_it = source.pod == pod && source.container == container;
+            let state = &lock(&followed.news).state;
+            if is_it && matches!(state, LogState::Ended | LogState::NoLogs { .. }) {
+                followed.resume.notify_one();
             }
         }
     }
@@ -213,74 +372,20 @@ impl LogStream {
 
 impl Drop for LogStream {
     fn drop(&mut self) {
-        for task in &self.tasks {
+        for task in lock(&self.tasks).iter() {
             task.abort();
         }
     }
 }
 
-/// `limit` is how long the cluster may take to answer.
-pub(crate) fn follow(
-    runtime: &Runtime,
-    client: Client,
-    namespace: &str,
-    pod: &str,
-    source: LogSource,
-    limit: Duration,
-) -> LogStream {
-    let LogSource {
-        containers,
-        is_previous,
-    } = source;
-    let width = containers.iter().map(|name| name.len()).max().unwrap_or(0);
-    let prefix = |name: &str| match containers.len() {
-        1 => String::new(),
-        _ => format!("{name:width$} | "),
-    };
-    let news = containers.iter().map(|name| ContainerNews {
-        container: name.clone(),
-        prefix: prefix(name),
-        lines: VecDeque::new(),
-        state: LogState::Loading,
-    });
-    let shared = Arc::new(Shared {
-        news: Mutex::new(news.collect()),
-        changed: Notify::new(),
-        resume: containers.iter().map(|_| Notify::new()).collect(),
-    });
-    let followers = containers
-        .into_iter()
-        .enumerate()
-        .map(|(place, container)| {
-            let follower = Follower {
-                api: Api::namespaced(client.clone(), namespace),
-                pod: pod.to_owned(),
-                container,
-                is_previous,
-                limit,
-                shared: shared.clone(),
-                place,
-                newest: None,
-                recent: HashSet::new(),
-                repeats: HashSet::new(),
-                live_since: None,
-            };
-            runtime.spawn(follower.run())
-        });
-    let tasks = followers.collect();
-    LogStream { shared, tasks }
-}
-
 /// Follows one container.
 struct Follower {
     api: Api<Pod>,
-    pod: String,
-    container: String,
     is_previous: bool,
+    first_lines: usize,
     limit: Duration,
     shared: Arc<Shared>,
-    /// Which one of the containers in `shared` this is.
-    place: usize,
+    followed: Arc<Followed>,
     /// The newest time of a line. Not always that of the last line: normal and
     /// error output are recorded apart, and can arrive in another order.
     newest: Option<Timestamp>,
@@ -301,14 +406,24 @@ enum End {
 
 impl Follower {
     async fn run(mut self) {
-        let shared = self.shared.clone();
-        let resume = &shared.resume[self.place];
+        let followed = self.followed.clone();
+        let resume = &followed.resume;
         let mut has_looked_twice = false;
         let mut was_live = false;
         let mut failures = 0;
         loop {
             self.live_since = None;
-            let result = self.read().await;
+            let is_gone = || followed.is_gone.load(Ordering::Relaxed);
+            let result = if is_gone() {
+                Ok(End::Closed)
+            } else {
+                self.read().await
+            };
+            if is_gone() {
+                lock(&followed.news).is_done = true;
+                self.shared.changed.notify_one();
+                return;
+            }
             was_live |= self.live_since.is_some();
             let was_long = |since: Instant| since.elapsed() > Duration::from_secs(30);
             if self.live_since.is_some_and(was_long) {
@@ -365,20 +480,22 @@ impl Follower {
         // With a time, Kubernetes counts in whole seconds. So the lines from
         // the same second come again, and `add` leaves them out.
         self.repeats = self.recent.clone();
+        let first_lines = i64::try_from(self.first_lines).ok();
         let params = LogParams {
-            container: Some(self.container.clone()),
+            container: Some(self.followed.source.container.clone()),
             follow: !self.is_previous,
             previous: self.is_previous,
             timestamps: true,
             since_time: self.newest,
-            tail_lines: self.newest.is_none().then_some(FIRST_LINES),
+            tail_lines: first_lines.filter(|_| self.newest.is_none()),
             ..LogParams::default()
         };
-        let stream = timeout(self.limit, self.api.log_stream(&self.pod, &params))
+        let followed = self.followed.clone();
+        let pod = &followed.source.pod;
+        let stream = timeout(self.limit, self.api.log_stream(pod, &params))
             .await
             .map_err(|_| Error::ServerTimeout(self.limit))??;
         let mut stream = pin!(stream);
-        let shared = self.shared.clone();
         self.live_since = Some(Instant::now());
         let mut splitter = Splitter::default();
         let mut bytes = vec![0; 16 * 1024];
@@ -392,7 +509,7 @@ impl Follower {
                 self.send(LogState::Live);
                 send_at = None;
             }
-            let resumed = pin!(shared.resume[self.place].notified());
+            let resumed = pin!(followed.resume.notified());
             let next = select(stream.read(&mut bytes), resumed);
             let next = match send_at {
                 Some(at) => match timeout_at(at, next).await {
@@ -416,8 +533,7 @@ impl Follower {
 
     /// Keeps the lines until the next time that something is sent.
     fn add(&mut self, lines: impl IntoIterator<Item = String>) {
-        let mut news = self.shared.news();
-        let news = &mut news[self.place];
+        let mut news = lock(&self.followed.news);
         for line in lines {
             let parts = line.split_once(' ').unwrap_or((&line, ""));
             let (at, text) = match parts.0.parse::<Timestamp>() {
@@ -446,7 +562,7 @@ impl Follower {
     }
 
     fn send(&self, state: LogState) {
-        self.shared.news()[self.place].state = state;
+        lock(&self.followed.news).state = state;
         self.shared.changed.notify_one();
     }
 }
@@ -537,8 +653,10 @@ mod tests {
         let message = || "x".to_owned();
         let no_logs = || LogState::NoLogs { message: message() };
         let stopped = || LogState::Stopped { message: message() };
-        let combined = |states: &[LogState]| combine(states.iter());
-        assert_eq!(combined(&[Live, Loading]), Loading);
+        let combined = |states: &[LogState]| combine(states);
+        assert_eq!(combined(&[Live, Loading]), Live);
+        assert_eq!(combined(&[Loading, Ended]), Loading);
+        assert_eq!(combined(&[]), Ended);
         assert_eq!(combined(&[Live, stopped()]), stopped());
         assert_eq!(combined(&[no_logs(), Ended, Live]), Live);
         assert_eq!(combined(&[no_logs(), Ended]), Ended);

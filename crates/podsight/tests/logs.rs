@@ -1,11 +1,11 @@
-//! Reads the logs of a pod, in the panel next to the list.
+//! Reads the logs of a pod or a workload, in the panel next to the list.
 
 mod support;
 
 use gpui_kit::{AnyWindowHandle, ScrollDelta, TestAppContext, point, px, test::TestWindowExt};
 use support::{
-    click, contexts,
-    fake_cluster::{FakeCluster, PENDING, RUNNING},
+    click, click_label, contexts,
+    fake_cluster::{APP, FakeCluster, PENDING, RUNNING},
     label, open, press, wait_for_label, with_window,
 };
 
@@ -260,4 +260,77 @@ async fn a_page_stays_as_it_was_behind_another(cx: &mut TestAppContext) {
     assert_eq!(label(cx, window, "log-status"), "1 line", "still there");
     press(cx, window, &["escape"]);
     assert_eq!(label(cx, window, "details-of"), "", "closed at once");
+}
+
+fn put_pod_of_deployment(server: &FakeCluster, name: &str) {
+    let metadata = r#""labels":{"app":"web"},"ownerReferences":[{"apiVersion":"apps/v1","kind":"ReplicaSet","name":"web-7d","uid":"1","controller":true}],"#;
+    server.put_pod_with_metadata("shop", name, metadata, APP, RUNNING);
+}
+
+/// Opens the logs of the Deployment `web`, whose pods have the label.
+async fn open_logs_of_deployment(cx: &mut TestAppContext, server: &FakeCluster) -> AnyWindowHandle {
+    let name = [("Name", "string")];
+    server.add_kind("apps/v1", "deployments", "Deployment", true, &name);
+    let spec = r#""spec":{"selector":{"matchLabels":{"app":"web"}}}"#;
+    server.put_object("deployments", "shop", "web", r#""web""#, "", spec);
+    let window = open(cx, contexts(&server.url)).await;
+    click(cx, window, "context-kind-dev");
+    wait_for_label(cx, window, "cluster", "kind-dev");
+    click_label(cx, window, "Deployments");
+    wait_for_label(cx, window, "count", "1");
+    click(cx, window, ("row", 1_usize));
+    wait_for_label(cx, window, "details-of", "web");
+    click(cx, window, "Logs");
+    cx.run_until_parked();
+    window
+}
+
+#[gpui_kit::test]
+async fn the_pods_of_a_deployment_are_read_together(cx: &mut TestAppContext) {
+    let server = FakeCluster::start();
+    for (pod, line) in [("web-7d-aaaaa", "one"), ("web-7d-bbbbb", "two")] {
+        put_pod_of_deployment(&server, pod);
+        server.write_log("shop", pod, line);
+    }
+    // It has nothing to do with the Deployment.
+    server.put_pod("shop", "other", RUNNING);
+    server.write_log("shop", "other", "not this");
+    let window = open_logs_of_deployment(cx, &server).await;
+    wait_for_label(cx, window, "log-status", "2 lines");
+    assert_eq!(copy_all(cx, window), "aaaaa | one\nbbbbb | two");
+    press(cx, window, &["down"]);
+
+    // A new version takes over.
+    put_pod_of_deployment(&server, "web-8f-ccccc");
+    server.write_log("shop", "web-8f-ccccc", "three");
+    wait_for_label(cx, window, "log-status", "3 lines");
+    server.close_log("shop", "web-7d-aaaaa");
+    server.delete_pod("shop", "web-7d-aaaaa");
+    server.write_log("shop", "web-8f-ccccc", "four");
+    wait_for_label(cx, window, "log-status", "4 lines");
+    assert_eq!(
+        copy_all(cx, window),
+        "aaaaa | one\nbbbbb | two\nccccc | three\nccccc | four"
+    );
+}
+
+#[gpui_kit::test]
+async fn a_deployment_without_pods_says_so(cx: &mut TestAppContext) {
+    let server = FakeCluster::start();
+    let window = open_logs_of_deployment(cx, &server).await;
+    wait_for_label(cx, window, "log-empty", "There are no pods now");
+    put_pod_of_deployment(&server, "web-7d-aaaaa");
+    server.write_log("shop", "web-7d-aaaaa", "started");
+    wait_for_label(cx, window, "log-status", "1 line");
+}
+
+#[gpui_kit::test]
+async fn a_large_deployment_says_which_logs_are_missing(cx: &mut TestAppContext) {
+    let server = FakeCluster::start();
+    for number in 0..21 {
+        put_pod_of_deployment(&server, &format!("web-7d-{number}"));
+    }
+    server.write_log("shop", "web-7d-0", "one");
+    let window = open_logs_of_deployment(cx, &server).await;
+    wait_for_label(cx, window, "log-status", "Only 20 of 21 pods");
 }

@@ -138,6 +138,18 @@ impl PodDetails {
             .find(|container| container.name == name)
     }
 
+    /// Enough to tell it from the other pods with the same maker: `x7k2p` for
+    /// `web-5d8f-x7k2p`. Those of a StatefulSet only differ in a number.
+    pub fn short_name(&self) -> &str {
+        let name = &self.row.name;
+        match self.makers.last() {
+            Some(maker) if maker.kind != "StatefulSet" => {
+                name.rsplit_once('-').map_or(name, |(_, end)| end)
+            }
+            _ => name,
+        }
+    }
+
     /// The same pod as if it had only this container, to explain what is wrong
     /// with that one.
     pub fn only(&self, name: &str) -> Self {

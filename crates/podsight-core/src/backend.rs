@@ -17,13 +17,13 @@ use tokio::{
     time::timeout,
 };
 
-use kube::Client;
+use kube::{Api, Client};
 
 use crate::{
     Action, Confirmed, Contexts, Edit, Error, FoundKind, LogSource, LogStream, Manifest,
-    PodDetails, PodEvent, PodFilter, PodUsage, PodWatch, ResourceDetails, ResourceKind,
-    ResourceRef, ResourceRow, Result, Review, Subject, Watch, change, kinds, logs,
-    shell_path::ShellPath, usage, watch,
+    PodDetails, PodEvent, PodFilter, PodRow, PodUsage, PodWatch, ResourceDetails, ResourceKind,
+    ResourceRef, ResourceRow, Result, Review, Subject, Watch, change, kinds, shell_path::ShellPath,
+    usage, watch,
 };
 
 /// How long each step of a connection may take.
@@ -139,7 +139,13 @@ impl Backend {
     /// Follows the pods that another resource is about.
     pub fn watch_pods_of(&self, cluster: &Cluster, filter: &PodFilter) -> PodWatch {
         let (client, limit) = (cluster.client.clone(), self.list_limit(cluster));
-        watch::pods_of(&self.runtime, client, filter, limit)
+        watch::pods_of(&self.runtime, client, filter, limit, PodRow::new)
+    }
+
+    /// The same, with everything that the details of a pod show.
+    pub fn watch_details_of(&self, cluster: &Cluster, filter: &PodFilter) -> Watch<PodDetails> {
+        let (client, limit) = (cluster.client.clone(), self.list_limit(cluster));
+        watch::pods_of(&self.runtime, client, filter, limit, PodDetails::new)
     }
 
     /// Follows one pod. The list is empty when the pod doesn't exist.
@@ -219,23 +225,24 @@ impl Backend {
         usage::follow(&self.runtime, client, Some(namespace), Some(name), limit)
     }
 
-    /// Follows what containers write, starting with the newest lines.
+    /// Follows what containers write, starting with the newest lines. With
+    /// `is_previous`, it reads what they wrote before they were last started
+    /// again.
     pub fn follow_logs(
         &self,
         cluster: &Cluster,
         namespace: &str,
-        pod: &str,
-        source: LogSource,
+        sources: Vec<LogSource>,
+        is_previous: bool,
     ) -> LogStream {
-        let client = cluster.client.clone();
-        logs::follow(
-            &self.runtime,
-            client,
-            namespace,
-            pod,
-            source,
+        let stream = LogStream::new(
+            self.runtime.handle().clone(),
+            Api::namespaced(cluster.client.clone(), namespace),
+            is_previous,
             self.list_limit(cluster),
-        )
+        );
+        stream.set_sources(sources);
+        stream
     }
 
     /// Follows the names of all namespaces. Many users are not allowed to list

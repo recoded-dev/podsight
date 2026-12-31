@@ -38,11 +38,11 @@ pub(crate) enum Page {
 }
 
 impl Page {
-    /// Only pods write logs.
+    /// Only pods write logs, so a workload has those of its pods.
     fn all(about: &About) -> &'static [Self] {
         if about.container.is_some() {
             &[Self::Overview, Self::Logs]
-        } else if about.resource.kind == ResourceKind::pod() {
+        } else if about.resource.kind == ResourceKind::pod() || about.resource.kind.is_workload() {
             &[Self::Overview, Self::Logs, Self::Yaml]
         } else {
             &[Self::Overview, Self::Yaml]
@@ -263,9 +263,7 @@ impl DetailsView {
         }
         if let Some(details) = details {
             self.watch_events(details.uid(), cx);
-            if let (Some(logs), Details::Pod(pod)) = (&self.logs, &details) {
-                logs.update(cx, |logs, cx| logs.set_pod(pod, window, cx));
-            }
+            self.update_logs(&details, window, cx);
             if let Details::Other(other) = &details {
                 self.watch_pods(other.pods.as_ref(), cx);
                 if self.about.resource.kind.key() == "cronjobs.batch" {
@@ -358,20 +356,13 @@ impl DetailsView {
 
     fn show_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page == Page::Logs && self.logs.is_none() {
-            let logs = cx.new(|cx| {
-                let mut logs = LogView::new(
-                    &self.backend,
-                    &self.cluster,
-                    self.about.container.clone(),
-                    window,
-                    cx,
-                );
-                if let Some(Details::Pod(pod)) = &self.details {
-                    logs.set_pod(pod, window, cx);
-                }
-                logs
-            });
+            let only = self.about.container.clone();
+            let logs = LogView::new;
+            let logs = cx.new(|cx| logs(&self.backend, &self.cluster, only, window, cx));
             self.logs = Some(logs);
+            if let Some(details) = &self.details {
+                self.update_logs(details, window, cx);
+            }
         }
         if self.page == Page::Yaml && self.yaml.is_none() {
             let (backend, cluster) = (self.backend.clone(), self.cluster.clone());
@@ -390,6 +381,21 @@ impl DetailsView {
         // focus also decides what the shortcut to search is about.
         self.focus.focus(window, cx);
         cx.notify();
+    }
+
+    /// Tells the logs whose they are.
+    fn update_logs(&self, details: &Details, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(logs) = &self.logs else {
+            return;
+        };
+        logs.update(cx, |logs, cx| match details {
+            Details::Pod(pod) => logs.set_pods(vec![pod.clone()], window, cx),
+            Details::Other(other) => {
+                if let Some(filter) = &other.pods {
+                    logs.read_workload(filter, window, cx);
+                }
+            }
+        });
     }
 
     fn page_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {

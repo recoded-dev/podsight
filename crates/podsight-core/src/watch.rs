@@ -181,12 +181,13 @@ pub(crate) fn pods(
 }
 
 /// Follows the pods that another resource is about.
-pub(crate) fn pods_of(
+pub(crate) fn pods_of<T: PartialEq + Send + Sync + 'static>(
     runtime: &Runtime,
     client: Client,
     filter: &PodFilter,
     limit: Duration,
-) -> PodWatch {
+    convert: fn(&Pod) -> T,
+) -> Watch<T> {
     let mut config = watcher::Config::default();
     if let Some(labels) = &filter.labels {
         config = config.labels(labels);
@@ -204,9 +205,7 @@ pub(crate) fn pods_of(
             "see the pods in all namespaces".to_owned(),
         ),
     };
-    start(runtime, api, action, config, limit, |pod: &Pod| {
-        PodRow::new(pod)
-    })
+    start(runtime, api, action, config, limit, convert)
 }
 
 /// Follows one pod. Asking for a list with one name in it instead of for the

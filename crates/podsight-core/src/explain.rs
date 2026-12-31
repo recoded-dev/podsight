@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::{
-    Container, ContainerRole, ContainerState, Exit, Health, LogSource, PodDetails, PodEvent,
+    Container, ContainerRole, ContainerState, Exit, Health, LogChoice, PodDetails, PodEvent,
     newest_first,
 };
 
@@ -15,7 +15,7 @@ pub struct Explanation {
     pub cause: String,
     pub next_step: String,
     /// The output that says more.
-    pub logs: Option<LogSource>,
+    pub logs: Option<LogChoice>,
 }
 
 /// Returns `None` if nothing is wrong, or if it is too early to tell.
@@ -275,7 +275,7 @@ fn crash(container: &Container, events: &[Arc<PodEvent>]) -> Option<Explanation>
         return None;
     }
     let who = subject(container);
-    let logs = Some(LogSource {
+    let logs = Some(LogChoice {
         containers: vec![container.name.clone()],
         is_previous,
     });
@@ -434,7 +434,7 @@ fn failed_probe(
         title: title.to_owned(),
         cause: format!("{who} does not pass its check, {meaning}.{detail}"),
         next_step: step.to_owned(),
-        logs: Some(LogSource {
+        logs: Some(LogChoice {
             containers: vec![container.name.clone()],
             is_previous: container.state == ContainerState::Running,
         }),
@@ -447,7 +447,7 @@ fn not_ready(container: &Container, events: &[Arc<PodEvent>]) -> Option<Explanat
         return None;
     }
     let who = subject(container);
-    let hint = Some(LogSource {
+    let hint = Some(LogChoice {
         containers: vec![container.name.clone()],
         is_previous: false,
     });
@@ -739,7 +739,7 @@ mod tests {
         let mut failure = recorded("crash-exit-code");
         let logs = |failure: &Value| explain_json(failure).expect("a crash").logs;
         let hint = |is_previous| {
-            Some(LogSource {
+            Some(LogChoice {
                 containers: vec!["app".to_owned()],
                 is_previous,
             })

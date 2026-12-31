@@ -30,6 +30,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com) and [Semanti
 - Click a pod, or press Enter on it, to see its containers, conditions and events next to the list, updated live. The arrow keys then move through the pods, and Escape closes the details. Everything else in the cluster has details too: its columns, conditions, labels, annotations and events.
 - Read the logs of a pod in its details, live. PodSight loads the last 1,000 lines and keeps at most 10,000, only in memory. The text keeps still while you scroll up, select something or search.
 - Read the logs of all containers of a pod together, in the order of time. Each line starts with the name of its container.
+- Read the logs of all pods of a Deployment, StatefulSet, DaemonSet, ReplicaSet or Job together, in its details. Each line starts with the last part of the pod's name. Pods that come and go during an update are followed too. PodSight reads at most 20 pods at once, and says so if there are more.
 - Clear the logs on screen with a button or ⌘K (Ctrl+K on Windows and Linux). New lines keep coming, and the earlier ones can be loaded again.
 - Search in the logs with ⌘F as well, and read the logs from before a container was last started again. The explanation of a crash has a button that opens the right ones.
 - Read any resource as YAML, with colours, search and sections that fold. It stays current. The values of Secrets and of environment variables are hidden until you ask for them.

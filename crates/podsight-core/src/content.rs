@@ -60,8 +60,7 @@ impl PodFilter {
                 });
             }
             "services" => pairs(selector),
-            "deployments.apps" | "statefulsets.apps" | "daemonsets.apps" | "replicasets.apps"
-            | "jobs.batch" => {
+            _ if kind.is_workload() => {
                 let selector = selector?;
                 let mut labels = pairs(selector.get("matchLabels"));
                 let rules = selector.get("matchExpressions").and_then(Value::as_array);

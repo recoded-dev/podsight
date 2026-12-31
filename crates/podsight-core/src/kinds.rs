@@ -78,6 +78,18 @@ impl ResourceKind {
         }
     }
 
+    /// Whether it makes pods that belong together and do the same work.
+    pub fn is_workload(&self) -> bool {
+        matches!(
+            &*self.key(),
+            "deployments.apps"
+                | "statefulsets.apps"
+                | "daemonsets.apps"
+                | "replicasets.apps"
+                | "jobs.batch"
+        )
+    }
+
     /// For titles: `Deployments`, `Ingresses` or `NetworkPolicies`.
     pub fn title(&self) -> String {
         let name = self.name.to_lowercase();
