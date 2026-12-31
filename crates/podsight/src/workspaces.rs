@@ -19,6 +19,7 @@ use podsight_core::{Backend, Contexts, Result};
 
 use crate::{
     confirm::discard_edits,
+    known_clusters::Kubeconfig,
     menu::{Quit, bind, bind_in},
     palette::{Choice, Chosen, OpenPalette, Palette, Place},
     workspace::Workspace,
@@ -57,7 +58,7 @@ const HOLD: Duration = Duration::from_millis(300);
 /// The others keep their connection, so they stay current.
 pub struct Workspaces {
     backend: Rc<Backend>,
-    contexts: Rc<Result<Contexts>>,
+    kubeconfig: Entity<Kubeconfig>,
     /// Never empty.
     open: Vec<OpenWorkspace>,
     current: usize,
@@ -85,7 +86,7 @@ struct OpenWorkspace {
 impl Workspaces {
     pub fn new(
         backend: Backend,
-        contexts: Result<Contexts>,
+        read_kubeconfig: impl Fn() -> Result<Contexts> + Send + Sync + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -98,7 +99,7 @@ impl Workspaces {
         Theme::sync_system_appearance(Some(window), cx);
         let mut this = Self {
             backend: Rc::new(backend),
-            contexts: Rc::new(contexts),
+            kubeconfig: cx.new(|_| Kubeconfig::new(read_kubeconfig)),
             open: Vec::new(),
             current: 0,
             next_id: 0,
@@ -134,8 +135,8 @@ impl Workspaces {
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (backend, contexts) = (self.backend.clone(), self.contexts.clone());
-        let view = cx.new(|cx| Workspace::new(backend, contexts, window, cx));
+        let (backend, kubeconfig) = (self.backend.clone(), self.kubeconfig.clone());
+        let view = cx.new(|cx| Workspace::new(backend, kubeconfig, window, cx));
         self.open.push(OpenWorkspace {
             id: self.next_id,
             _changed: cx.observe_in(&view, window, |this, _, window, cx| {

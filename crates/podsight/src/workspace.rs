@@ -4,11 +4,12 @@ use gpui_kit::{
     App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, SharedString,
     Styled, Subscription, Window, div,
 };
-use podsight_core::{Backend, Contexts, ResourceKind, Result};
+use podsight_core::{Backend, ResourceKind};
 
 use crate::{
     cluster_picker::{ClusterPicker, Connected},
     cluster_view::{ClusterEvent, ClusterView, Shown, Summary},
+    known_clusters::Kubeconfig,
     palette::{Choice, Place},
 };
 
@@ -33,11 +34,11 @@ struct OpenCluster {
 impl Workspace {
     pub fn new(
         backend: Rc<Backend>,
-        contexts: Rc<Result<Contexts>>,
+        kubeconfig: Entity<Kubeconfig>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let picker = cx.new(|cx| ClusterPicker::new(backend.clone(), contexts, window, cx));
+        let picker = cx.new(|cx| ClusterPicker::new(backend.clone(), kubeconfig, window, cx));
         let connected = cx.subscribe_in(&picker, window, Self::open);
         Self {
             backend,

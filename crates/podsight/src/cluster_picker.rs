@@ -14,25 +14,35 @@ use gpui_kit::{
     prelude::*,
     rems,
 };
-use podsight_core::{Backend, Cluster, ClusterContext, Contexts, Result};
+use podsight_core::{Backend, Cluster, ClusterContext};
+
+use crate::known_clusters::Kubeconfig;
 
 enum Connection {
     Idle,
-    Connecting { context: String },
-    Failed { context: String, message: String },
+    Connecting {
+        context: String,
+    },
+    Failed {
+        context: String,
+        message: String,
+    },
+    /// Nothing yet, but the user refreshed the list. Holds what that found.
+    Refreshed(Result<Vec<String>, String>),
 }
 
 /// The start page: pick a context explicitly, so nobody lands in production
 /// by accident.
 pub struct ClusterPicker {
     backend: Rc<Backend>,
-    contexts: Rc<Result<Contexts>>,
-    listed: Vec<ClusterContext>,
+    kubeconfig: Entity<Kubeconfig>,
     filter: Entity<InputState>,
     connection: Connection,
     /// Replacing or clearing this cancels the connection attempt.
     _connecting: Option<Task<()>>,
+    _refreshing: Option<Task<()>>,
     _filtered: Subscription,
+    _kubeconfig: Subscription,
 }
 
 /// The user picked a cluster and it answered.
@@ -43,25 +53,32 @@ impl EventEmitter<Connected> for ClusterPicker {}
 impl ClusterPicker {
     pub fn new(
         backend: Rc<Backend>,
-        contexts: Rc<Result<Contexts>>,
+        kubeconfig: Entity<Kubeconfig>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let listed = (*contexts).as_ref().map(Contexts::list).unwrap_or_default();
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Find a cluster"));
         let filtered = cx.subscribe(&filter, |_, _, event, cx| {
             if let InputEvent::Change = event {
                 cx.notify();
             }
         });
+        let refreshed = cx.observe(&kubeconfig, |this, _, cx| {
+            // What an earlier refresh found is out of date now.
+            if let Connection::Refreshed(_) = this.connection {
+                this.connection = Connection::Idle;
+            }
+            cx.notify();
+        });
         Self {
             backend,
-            contexts,
-            listed,
+            kubeconfig,
             filter,
             connection: Connection::Idle,
             _connecting: None,
+            _refreshing: None,
             _filtered: filtered,
+            _kubeconfig: refreshed,
         }
     }
 
@@ -74,7 +91,7 @@ impl ClusterPicker {
     }
 
     pub fn connect(&mut self, context: String, cx: &mut Context<Self>) {
-        let Ok(contexts) = &*self.contexts else {
+        let Ok(contexts) = self.kubeconfig.read(cx).contexts() else {
             return;
         };
         let request = self.backend.connect(contexts, &context);
@@ -101,17 +118,36 @@ impl ClusterPicker {
         cx.notify();
     }
 
+    /// Reads the kubeconfig again, for clusters that were added meanwhile.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let kubeconfig = self.kubeconfig.clone();
+        let read = kubeconfig.read(cx).reader();
+        self._refreshing = Some(cx.spawn(async move |this, cx| {
+            let contexts = cx.background_spawn(async move { read() }).await;
+            let found = kubeconfig.update(cx, |kubeconfig, cx| kubeconfig.replace(contexts, cx));
+            this.update(cx, |this, cx| {
+                // The user can have picked a cluster meanwhile.
+                if !matches!(this.connection, Connection::Connecting { .. }) {
+                    this.connection = Connection::Refreshed(found);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
     fn cancel(&mut self, cx: &mut Context<Self>) {
         self._connecting = None;
         self.connection = Connection::Idle;
         cx.notify();
     }
 
-    fn status(&self) -> (SharedString, bool) {
-        if let Err(error) = &*self.contexts {
+    fn status(&self, cx: &App) -> (SharedString, bool) {
+        let kubeconfig = self.kubeconfig.read(cx);
+        if let Err(error) = kubeconfig.contexts() {
             return (error.to_string().into(), true);
         }
-        if self.listed.is_empty() {
+        if kubeconfig.listed().is_empty() {
             return ("No contexts found in your kubeconfig.".into(), true);
         }
         match &self.connection {
@@ -126,6 +162,14 @@ impl ClusterPicker {
                 format!("Could not connect to {context}: {message}").into(),
                 true,
             ),
+            Connection::Refreshed(Ok(found)) => match &found[..] {
+                [] => ("No new clusters.".into(), false),
+                [name] => (format!("Found {name}.").into(), false),
+                names => (format!("Found {} new clusters.", names.len()).into(), false),
+            },
+            Connection::Refreshed(Err(problem)) => {
+                (format!("Could not refresh: {problem}").into(), true)
+            }
         }
     }
 
@@ -175,15 +219,25 @@ impl Focusable for ClusterPicker {
 
 impl Render for ClusterPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (status, is_problem) = self.status();
+        let (status, is_problem) = self.status(cx);
+        let listed = self.kubeconfig.read(cx).listed();
         let filter = self.filter.read(cx).value().trim().to_lowercase();
-        let rows: Vec<_> = self
-            .listed
+        let rows: Vec<_> = listed
             .iter()
             .filter(|context| context.name.to_lowercase().contains(&filter))
             .map(|context| self.row(context, cx))
             .collect();
-        let cancel = matches!(self.connection, Connection::Connecting { .. }).then(|| {
+        let is_connecting = matches!(self.connection, Connection::Connecting { .. });
+        let refresh = Button::new("refresh")
+            .outline()
+            .small()
+            .flex_shrink_0()
+            .icon(IconName::RefreshCw)
+            .label("Refresh")
+            .tooltip("Read your kubeconfig again")
+            .disabled(is_connecting)
+            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+        let cancel = is_connecting.then(|| {
             Button::new("cancel-connection")
                 .label("Cancel")
                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
@@ -198,7 +252,13 @@ impl Render for ClusterPicker {
                 .px_4()
                 .py_12()
                 .gap_4()
-                .child(div().text_xl().font_semibold().child("Choose a cluster"))
+                .child(
+                    div()
+                        .h_flex()
+                        .justify_between()
+                        .child(div().text_xl().font_semibold().child("Choose a cluster"))
+                        .child(refresh),
+                )
                 .child(
                     // The minimum height fits the button, so the list below
                     // doesn't move when the button appears.
@@ -224,7 +284,7 @@ impl Render for ClusterPicker {
                         )
                         .children(cancel),
                 )
-                .when(!self.listed.is_empty(), |page| {
+                .when(!listed.is_empty(), |page| {
                     page.child(
                         Input::new(&self.filter)
                             .id("find-cluster")

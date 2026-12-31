@@ -17,6 +17,7 @@ mod icons;
 mod item;
 mod kind_groups;
 mod kinds;
+mod known_clusters;
 mod link;
 mod list_view;
 mod log;

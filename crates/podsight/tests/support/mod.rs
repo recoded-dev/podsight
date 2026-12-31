@@ -11,7 +11,7 @@ use gpui_kit::{
     test::TestWindowExt,
 };
 use podsight::Workspaces;
-use podsight_core::{Backend, Contexts};
+use podsight_core::{Backend, Contexts, Result};
 
 /// A kubeconfig with one context, `kind-dev`.
 pub fn contexts(server: &str) -> Contexts {
@@ -52,6 +52,15 @@ pub async fn open_with(
     contexts: Contexts,
     prepare: impl FnOnce(&mut App),
 ) -> AnyWindowHandle {
+    open_reading(cx, move || Ok(contexts.clone()), prepare).await
+}
+
+/// Calls `read` where the app would read the kubeconfig.
+pub async fn open_reading(
+    cx: &mut TestAppContext,
+    read: impl Fn() -> Result<Contexts> + Send + Sync + 'static,
+    prepare: impl FnOnce(&mut App),
+) -> AnyWindowHandle {
     // The backend's Tokio threads are outside GPUI's deterministic executor.
     cx.executor().allow_parking();
     cx.update(gpui_kit::init);
@@ -61,7 +70,7 @@ pub async fn open_with(
     let (window, _) = cx
         .update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Workspaces::new(backend, Ok(contexts), window, cx))
+                cx.new(|cx| Workspaces::new(backend, read, window, cx))
             })
         })
         .await

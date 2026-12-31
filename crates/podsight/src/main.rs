@@ -13,7 +13,6 @@ fn main() -> Result<(), podsight_core::Error> {
         .init();
 
     let backend = Backend::new()?.with_shell_path();
-    let contexts = Contexts::load();
 
     gpui_kit::application()
         // On macOS, apps keep running without a window by default, but
@@ -30,7 +29,7 @@ fn main() -> Result<(), podsight_core::Error> {
                 ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Workspaces::new(backend, contexts, window, cx))
+                cx.new(|cx| Workspaces::new(backend, Contexts::load, window, cx))
             })
             .detach_and_log_err(cx);
         });

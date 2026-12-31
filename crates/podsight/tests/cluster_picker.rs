@@ -5,14 +5,18 @@ mod support;
 use std::{
     io::Read,
     net::TcpListener,
-    sync::mpsc::{Receiver, channel},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, channel},
+    },
     time::Duration,
 };
 
 use gpui_kit::{TestAppContext, test::TestWindowExt};
+use podsight_core::Contexts;
 use support::{
-    click, contexts, fake_cluster::FakeCluster, label, named_contexts, open, wait_for_label,
-    with_window,
+    click, contexts, fake_cluster::FakeCluster, label, named_contexts, open, open_reading, press,
+    wait_for_label, with_window,
 };
 
 const PROMPT: &str = "From your kubeconfig. PodSight connects only to the one you pick.";
@@ -108,6 +112,67 @@ async fn cancelling_stops_the_connection_attempt(cx: &mut TestAppContext) {
         events.recv_timeout(Duration::from_secs(5)),
         Ok(SilentServerEvent::ConnectionClosed)
     );
+}
+
+#[gpui_kit::test]
+async fn refreshing_reads_the_kubeconfig_again(cx: &mut TestAppContext) {
+    let server = FakeCluster::start();
+    let dev = ("kind-dev", &*server.url);
+    let file = Arc::new(Mutex::new(Some(named_contexts(&[dev]))));
+    let read = file.clone();
+    let window = open_reading(
+        cx,
+        move || match &*read.lock().expect("lock") {
+            Some(contexts) => Ok(contexts.clone()),
+            None => Contexts::from_yaml("contexts: {"),
+        },
+        |_| {},
+    )
+    .await;
+
+    click(cx, window, "refresh");
+    wait_for_label(cx, window, "status", "No new clusters.");
+
+    // A second workspace that shows the same page.
+    click(cx, window, "new-workspace");
+    *file.lock().expect("lock") = Some(named_contexts(&[dev, ("kind-new", &server.url)]));
+    click(cx, window, "refresh");
+    wait_for_label(cx, window, "status", "Found kind-new.");
+    assert!(server.requests().is_empty());
+
+    // A file that somebody is still editing doesn't take the clusters away.
+    *file.lock().expect("lock") = None;
+    click(cx, window, "refresh");
+    wait_for_label(cx, window, "status", "Could not refresh: ");
+    assert_eq!(label(cx, window, "context-kind-new"), "kind-new");
+
+    // The first workspace knows the new cluster too.
+    press(cx, window, &["secondary-1"]);
+    assert_eq!(label(cx, window, "status"), PROMPT);
+    click(cx, window, "context-kind-new");
+    wait_for_label(cx, window, "status", "Live");
+    assert_eq!(label(cx, window, "cluster"), "kind-new");
+}
+
+#[gpui_kit::test]
+async fn refreshing_helps_when_there_was_no_kubeconfig(cx: &mut TestAppContext) {
+    let file = Arc::new(Mutex::new(None));
+    let read = file.clone();
+    let window = open_reading(
+        cx,
+        move || match &*read.lock().expect("lock") {
+            Some(contexts) => Ok(Contexts::clone(contexts)),
+            None => Contexts::from_yaml("contexts: {"),
+        },
+        |_| {},
+    )
+    .await;
+    assert_ne!(label(cx, window, "status"), PROMPT);
+
+    *file.lock().expect("lock") = Some(contexts("http://127.0.0.1:1"));
+    click(cx, window, "refresh");
+    wait_for_label(cx, window, "status", "Found kind-dev.");
+    assert!(!label(cx, window, "context-kind-dev").is_empty());
 }
 
 #[gpui_kit::test]
