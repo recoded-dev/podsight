@@ -90,6 +90,9 @@ impl DetailsView {
                 Content::Ingress(ingress) => {
                     ingress_section(ingress, services, cx).into_any_element()
                 }
+                Content::Release(release) => {
+                    self.release_sections(release, now, cx).into_any_element()
+                }
                 Content::Entries(entries) => self.entries_section(entries, cx).into_any_element(),
             }))
             .children(pods.map(|pods| pods_section(&pods.list, now, cx)))

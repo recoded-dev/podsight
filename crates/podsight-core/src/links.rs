@@ -77,7 +77,20 @@ pub(crate) fn makers(object: &Value) -> Vec<Link> {
         is_controller == Some(true)
     });
     let owner = owners.find_map(|owner| Link::read(owner, namespace));
-    owner.into_iter().collect()
+    owner.or_else(|| release(object)).into_iter().collect()
+}
+
+/// Helm notes on everything it makes what release that is part of.
+fn release(object: &Value) -> Option<Link> {
+    let annotations = object.pointer("/metadata/annotations")?;
+    let text = |name: &str| annotations.get(name)?.as_str();
+    let ResourceKind { group, name, .. } = ResourceKind::release();
+    Some(Link::new(
+        &format!("{group}/v1"),
+        &name,
+        text("meta.helm.sh/release-namespace")?,
+        text("meta.helm.sh/release-name")?,
+    ))
 }
 
 /// The same for a pod. A Deployment makes a ReplicaSet for each version, and

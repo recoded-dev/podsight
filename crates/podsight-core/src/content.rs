@@ -9,7 +9,7 @@ use std::{
 
 use k8s_openapi::{ByteString, serde_json::Value};
 
-use crate::{Explanation, Health, PodRow, ResourceKind, ResourceRef, ResourceRow};
+use crate::{Explanation, Health, PodRow, Release, ResourceKind, ResourceRef, ResourceRow};
 
 /// How long a cloud may take to make a load balancer.
 const LOAD_BALANCER: Duration = Duration::from_secs(5 * 60);
@@ -20,6 +20,7 @@ pub enum Content {
     Ingress(Ingress),
     /// Of a ConfigMap or a Secret.
     Entries(Vec<Entry>),
+    Release(Release),
 }
 
 impl Content {

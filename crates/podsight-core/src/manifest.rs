@@ -50,6 +50,48 @@ impl Manifest {
         Self { full, masked }
     }
 
+    /// Of several resources, one after the other.
+    pub(crate) fn of_all(objects: Vec<Value>) -> Self {
+        let parts: Vec<_> = objects
+            .into_iter()
+            .map(|object| {
+                let is = |field: &str, text: &str| {
+                    object.get(field).and_then(Value::as_str) == Some(text)
+                };
+                let is_secret = is("kind", "Secret") && is("apiVersion", "v1");
+                Self::of(object, is_secret)
+            })
+            .collect();
+        let join = |with_values| {
+            let parts: Vec<_> = parts.iter().map(|part| part.yaml(with_values)).collect();
+            parts.join("---\n")
+        };
+        let has_hidden = parts.iter().any(Self::has_hidden_values);
+        Self {
+            full: join(true),
+            masked: has_hidden.then(|| join(false)),
+        }
+    }
+
+    /// Of something that can have a password anywhere.
+    pub(crate) fn of_values(mut values: Value) -> Self {
+        values.sort_all_objects();
+        let full = write(&values);
+        hide_all(&mut values);
+        Self {
+            full,
+            masked: Some(write(&values)),
+        }
+    }
+
+    /// A comment in place of something that isn't there.
+    pub(crate) fn note(text: &str) -> Self {
+        Self {
+            full: format!("# {text}\n"),
+            masked: None,
+        }
+    }
+
     pub fn has_hidden_values(&self) -> bool {
         self.masked.is_some()
     }
@@ -60,6 +102,14 @@ impl Manifest {
             Some(masked) if !with_values => masked,
             _ => &self.full,
         }
+    }
+}
+
+fn hide_all(value: &mut Value) {
+    match value {
+        Value::Object(fields) => fields.values_mut().for_each(hide_all),
+        Value::Array(items) => items.iter_mut().for_each(hide_all),
+        value => *value = HIDDEN.into(),
     }
 }
 

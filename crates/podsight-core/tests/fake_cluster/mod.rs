@@ -303,6 +303,30 @@ impl FakeCluster {
         });
     }
 
+    /// Stores a revision of a release the way Helm does. Needs `secrets` from
+    /// `add_kind`. `more` are more fields, such as `"config":{}`.
+    pub fn put_release(
+        &self,
+        namespace: &str,
+        name: &str,
+        revision: u32,
+        status: &str,
+        more: &str,
+    ) {
+        let release = format!(
+            r#"{{"info":{{"status":"{status}","first_deployed":"2026-01-01T00:00:00Z","last_deployed":"2026-01-01T00:00:00Z","description":"about revision {revision}"}},"chart":{{"metadata":{{"name":"{name}","version":"1.{revision}.0","appVersion":"2.0"}}}},{more}}}"#
+        );
+        // Helm encodes it, and Kubernetes does that again.
+        let once = websocket::base64(release.as_bytes());
+        let twice = websocket::base64(once.as_bytes());
+        let labels = format!(
+            r#""labels":{{"owner":"helm","name":"{name}","status":"{status}","version":"{revision}"}}"#
+        );
+        let secret = format!("sh.helm.release.v1.{name}.v{revision}");
+        let data = format!(r#""data":{{"release":"{twice}"}}"#);
+        self.put_object("secrets", namespace, &secret, "", &labels, &data);
+    }
+
     pub fn delete(&self, plural: &str, namespace: &str, name: &str) {
         self.shared.change(|state| {
             let place = state.place_of(plural);
@@ -644,7 +668,7 @@ impl State {
         place: usize,
         query: &str,
         form: Form,
-        is_included: impl Fn(&str, &str) -> bool,
+        is_included: impl Fn(&Object, &str, &str) -> bool,
     ) -> String {
         let kind = &self.kinds[place];
         let start = query
@@ -652,7 +676,7 @@ impl State {
             .find_map(|pair| pair.strip_prefix("continue=")?.parse().ok())
             .unwrap_or(0);
         let rows = kind.objects.iter();
-        let rows = rows.filter(|((of, name), _)| is_included(of, name));
+        let rows = rows.filter(|((of, name), object)| is_included(object, of, name));
         let rows: Vec<_> = rows.map(|(_, object)| object.row(form)).collect();
         let end = rows.len().min(start + self.page_size.unwrap_or(rows.len()));
         let version = if end < rows.len() {
@@ -1034,15 +1058,14 @@ impl Shared {
         };
         // These are looked up in the text of the object.
         let of_node = find("fieldSelector").and_then(|it| it.strip_prefix("spec.nodeName%3D"));
-        let label = find("labelSelector").and_then(|it| it.split_once("%3D"));
-        let texts = [
-            of_node.map(|node| format!(r#""nodeName":"{node}""#)),
-            label.map(|(name, value)| format!(r#""{name}":"{value}""#)),
-        ];
-        let has_texts = |object: &str| {
-            let mut texts = texts.iter().flatten();
-            texts.all(|text| object.contains(text))
-        };
+        let labels = find("labelSelector").into_iter();
+        let labels = labels.flat_map(|labels| labels.split("%2C"));
+        let labels = labels.filter_map(|label| label.split_once("%3D"));
+        let mut texts: Vec<_> = labels
+            .map(|(name, value)| format!(r#""{name}":"{value}""#))
+            .collect();
+        texts.extend(of_node.map(|node| format!(r#""nodeName":"{node}""#)));
+        let has_texts = |object: &str| texts.iter().all(|text| object.contains(text));
         let selector = find("fieldSelector")
             .filter(|_| of_node.is_none())
             .and_then(|selector| selector.rsplit_once("%3D"))
@@ -1053,7 +1076,9 @@ impl Shared {
         };
         let is_watch = query.contains("watch=true");
         if let (Kind::Other(place), false) = (kind, is_watch || form == Form::Objects) {
-            let table = state.answer_table(place, query, form, is_included);
+            let table = state.answer_table(place, query, form, |object, namespace, name| {
+                is_included(namespace, name) && has_texts(&object.full)
+            });
             drop(state);
             return respond(&mut stream, "200 OK", &table);
         }
@@ -1110,7 +1135,7 @@ impl Shared {
                 .changes
                 .iter()
                 .filter(|change| change.kind == kind && change.version > seen)
-                .filter(|change| kind != Kind::Pod || has_texts(&change.object.full))
+                .filter(|change| change.event == "BOOKMARK" || has_texts(&change.object.full))
                 .filter(|change| {
                     change.event == "BOOKMARK"
                         || is_included(&change.namespace, &change.selected_by)

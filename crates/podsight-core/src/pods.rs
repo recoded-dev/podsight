@@ -231,7 +231,7 @@ pub(crate) fn exit_reason(terminated: &ContainerStateTerminated) -> String {
 }
 
 /// How long ago something was, in one unit.
-pub(crate) fn age(since: SystemTime, now: SystemTime) -> String {
+pub fn age(since: SystemTime, now: SystemTime) -> String {
     let minutes = now.duration_since(since).unwrap_or_default().as_secs() / 60;
     let hours = minutes / 60;
     match (minutes, hours) {

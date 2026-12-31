@@ -31,6 +31,7 @@ mod palette;
 mod pod_overview;
 mod preferences;
 mod read_only;
+mod release_view;
 mod resource_overview;
 mod resource_table;
 mod shared;

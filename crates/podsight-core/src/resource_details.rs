@@ -80,7 +80,7 @@ impl ResourceDetails {
         match self.content.as_ref()? {
             Content::Service(service) => service.explain(self.row.created, pods, now),
             Content::Ingress(ingress) => ingress.explain(services?),
-            Content::Entries(_) => None,
+            Content::Entries(_) | Content::Release(_) => None,
         }
     }
 }

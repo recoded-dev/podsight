@@ -194,6 +194,13 @@ impl Backend {
         watch::manifest(&self.runtime, client, about, limit)
     }
 
+    /// Follows the values that someone gave to Helm for a release. The list is
+    /// empty when it doesn't exist.
+    pub fn watch_values(&self, cluster: &Cluster, about: &ResourceRef) -> Watch<Manifest> {
+        let (client, limit) = (cluster.client.clone(), self.list_limit(cluster));
+        watch::release_values(&self.runtime, client, about, limit)
+    }
+
     /// Follows the events of one resource. `uid` tells it apart from an earlier
     /// one with the same name.
     pub fn watch_events(

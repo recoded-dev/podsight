@@ -20,7 +20,8 @@ use tokio::{
 use crate::{
     Error, Manifest, PodDetails, PodEvent, PodFilter, PodRow, ResourceDetails, ResourceKind,
     ResourceRef, ResourceRow, Result,
-    table::{self, TableRow},
+    releases::{self, Found, MOST_REVISIONS},
+    table::{self, Selector, TableRow},
 };
 
 /// How long a watch request stays open before kube-rs starts the next one.
@@ -232,6 +233,16 @@ pub(crate) fn resource(
     about: &ResourceRef,
     limit: Duration,
 ) -> Watch<ResourceDetails> {
+    if about.kind == ResourceKind::release() {
+        return release(
+            runtime,
+            client,
+            about,
+            MOST_REVISIONS,
+            limit,
+            Found::details,
+        );
+    }
     let path = DynamicObject::url_path(&about.kind.api(), about.namespace());
     let (kind, selector) = (about.kind.clone(), about.selector());
     follow(
@@ -239,12 +250,70 @@ pub(crate) fn resource(
         about.action(),
         limit,
         move || {
-            let selector = Some(selector.clone());
+            let selector = Selector::fields(selector.clone());
             table::follow(client.clone(), path.clone(), selector, true).boxed()
         },
         table_key,
         move |row| ResourceDetails::new(row, &kind),
     )
+}
+
+/// Follows what Helm installed.
+pub(crate) fn releases(
+    runtime: &Runtime,
+    client: Client,
+    namespace: Option<&str>,
+    limit: Duration,
+) -> Watch<ResourceRow> {
+    let action = match namespace {
+        Some(name) => format!("list the Secrets in namespace {name}. That is {HELM_PLACE}"),
+        None => format!(
+            "list the Secrets in all namespaces. That is {HELM_PLACE}. Choose one namespace instead"
+        ),
+    };
+    let namespace = namespace.map(str::to_owned);
+    follow(
+        runtime,
+        action,
+        limit,
+        move || releases::follow(client.clone(), namespace.as_deref(), None, 1).boxed(),
+        Found::key,
+        Found::row,
+    )
+}
+
+const HELM_PLACE: &str = "where Helm keeps its releases";
+
+/// Follows one release. `convert` picks what to know about it.
+fn release<T: PartialEq + Send + Sync + 'static>(
+    runtime: &Runtime,
+    client: Client,
+    about: &ResourceRef,
+    most: usize,
+    limit: Duration,
+    convert: fn(&Found) -> T,
+) -> Watch<T> {
+    let ResourceRef {
+        namespace, name, ..
+    } = about.clone();
+    follow(
+        runtime,
+        format!("see the Secrets in namespace {namespace}. That is {HELM_PLACE}"),
+        limit,
+        move || releases::follow(client.clone(), Some(&namespace), Some(&name), most).boxed(),
+        Found::key,
+        convert,
+    )
+}
+
+/// Follows the values that someone gave to Helm for a release.
+pub(crate) fn release_values(
+    runtime: &Runtime,
+    client: Client,
+    about: &ResourceRef,
+    limit: Duration,
+) -> Watch<Manifest> {
+    release(runtime, client, about, 1, limit, Found::values)
 }
 
 /// Follows everything that Kubernetes knows about one resource, also the fields
@@ -255,6 +324,9 @@ pub(crate) fn manifest(
     about: &ResourceRef,
     limit: Duration,
 ) -> Watch<Manifest> {
+    if about.kind == ResourceKind::release() {
+        return release(runtime, client, about, 1, limit, Found::manifest);
+    }
     let kind = about.kind.api();
     let api = match about.namespace() {
         Some(namespace) => Api::namespaced_with(client, namespace, &kind),
@@ -322,6 +394,9 @@ pub(crate) fn resources(
     namespace: Option<&str>,
     limit: Duration,
 ) -> Watch<ResourceRow> {
+    if *kind == ResourceKind::release() {
+        return releases(runtime, client, namespace, limit);
+    }
     let namespace = namespace.filter(|_| kind.is_namespaced);
     let title = kind.noun();
     let action = match namespace {
@@ -338,7 +413,15 @@ pub(crate) fn resources(
         action,
         limit,
         // Whole objects are much larger, so only when we need them.
-        move || table::follow(client.clone(), path.clone(), None, with_objects).boxed(),
+        move || {
+            table::follow(
+                client.clone(),
+                path.clone(),
+                Selector::default(),
+                with_objects,
+            )
+            .boxed()
+        },
         table_key,
         move |row| ResourceRow::new(row, &kind),
     )

@@ -4,11 +4,13 @@
 //! numbers, but leaves it to the user to see what is wrong with them: during an
 //! update that is stuck, a Deployment has all the pods it needs, 3 of 3.
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use k8s_openapi::serde_json::Value;
 
-use crate::{Explanation, Health, ResourceKind, health::State, resources::time};
+use crate::{
+    Explanation, Health, ResourceKind, health::State, releases::status_text, resources::time,
+};
 
 /// Of a resource whose kind has a health.
 #[derive(Clone, Debug, PartialEq)]
@@ -57,13 +59,14 @@ impl Status {
             "jobs.batch" => job(&object),
             "cronjobs.batch" => cron_job(&object),
             "nodes" => node(&object),
+            "releases.helm.sh" => release(&object),
             _ => return None,
         })
     }
 }
 
 /// The kinds that [`Status::of`] knows.
-pub(crate) const WITH_HEALTH: [&str; 7] = [
+pub(crate) const WITH_HEALTH: [&str; 8] = [
     "deployments.apps",
     "statefulsets.apps",
     "daemonsets.apps",
@@ -71,7 +74,12 @@ pub(crate) const WITH_HEALTH: [&str; 7] = [
     "jobs.batch",
     "cronjobs.batch",
     "nodes",
+    "releases.helm.sh",
 ];
+
+/// How much longer than other things Helm may take. It can wait until everything
+/// works, by default for 5 minutes.
+const HELM_WAITS: Duration = Duration::from_secs(4 * 60);
 
 struct Object<'a>(&'a Value);
 
@@ -136,6 +144,72 @@ fn explanation(
         cause: cause.into(),
         next_step: next_step.into(),
         logs: None,
+    }
+}
+
+/// Of a release of Helm. What it says is about Helm's own work. The resources can
+/// still break later.
+fn release(object: &Object) -> Status {
+    let status = object.text("/status").unwrap_or_default();
+    let text = status_text(status);
+    let of = |path: &str| object.text(path).unwrap_or_default();
+    let (name, namespace) = (of("/metadata/name"), of("/metadata/namespace"));
+    let revision = object.count("/revision").unwrap_or(0);
+    let work = match status {
+        "pending-install" => "an install",
+        "pending-rollback" => "a rollback",
+        "uninstalling" => "an uninstall",
+        _ if revision == 1 => "an install",
+        _ => "an upgrade",
+    };
+    // Helm can only go back to something that worked.
+    let go_back = match object.count("/deployed") {
+        Some(good) => format!("go back with: helm rollback {name} {good} -n {namespace}"),
+        None => format!("remove it with: helm uninstall {name} -n {namespace}"),
+    };
+    match status {
+        "failed" => {
+            let resources = if revision == 1 {
+                "Some of the resources below can be missing."
+            } else {
+                "Some of the resources below can be from the new version and some from the old one."
+            };
+            let message = of("/description");
+            // What the versions of Helm say when it waited in vain.
+            let is_late = ["context deadline exceeded", "timed out waiting"]
+                .iter()
+                .any(|text| message.contains(text));
+            let (cause, solve) = if is_late {
+                (
+                    "Not everything in it was ready in time. Helm only waits for a while, \
+                     usually 5 minutes."
+                        .to_owned(),
+                    "Open the workloads to see why they are not ready.",
+                )
+            } else {
+                (sentence(message), "Solve the cause.")
+            };
+            let next_step = format!("{resources} {solve} Then run Helm again, or {go_back}");
+            let title = format!("Helm could not finish {work}");
+            let explanation = explanation(title, cause, next_step);
+            Status::new(text, State::Failing, explanation)
+        }
+        "pending-install" | "pending-upgrade" | "pending-rollback" | "uninstalling" => {
+            let next_step = format!(
+                "Make sure that nobody is still running Helm for this release, for example in \
+                 CI. Then {go_back}"
+            );
+            let explanation = explanation(
+                format!("Helm started {work} and never finished it"),
+                "This happens when Helm itself is stopped halfway. It then refuses the next \
+                 upgrade, because it thinks that this one is still going on.",
+                next_step,
+            );
+            let started = time(of("/changed")).unwrap_or(SystemTime::UNIX_EPOCH);
+            let since = started + HELM_WAITS;
+            Status::new(text, State::Changing { since }, explanation)
+        }
+        _ => Status::fine(text),
     }
 }
 
@@ -384,6 +458,59 @@ fn node(object: &Object) -> Status {
         return Status::fine("Ready, no new pods");
     }
     Status::fine("Ready")
+}
+
+#[cfg(test)]
+mod release_tests {
+    use k8s_openapi::serde_json::json;
+
+    use super::*;
+
+    fn explain(object: Value) -> Explanation {
+        let kind = ResourceKind::release();
+        let status = Status::of(&kind, &object).expect("a status");
+        let explanation = status.explanation(SystemTime::now());
+        explanation.expect("an explanation").clone()
+    }
+
+    #[test]
+    fn helm_says_too_little_when_it_waited_in_vain() {
+        let failed = |description: &str| {
+            json!({
+                "metadata": { "name": "web", "namespace": "shop" },
+                "status": "failed",
+                "description": description,
+                "revision": 1,
+            })
+        };
+        let explanation = explain(failed("Release \"web\" failed: context deadline exceeded"));
+        assert_eq!(explanation.title, "Helm could not finish an install");
+        assert!(
+            explanation
+                .cause
+                .starts_with("Not everything in it was ready")
+        );
+        let command = "remove it with: helm uninstall web -n shop";
+        assert!(explanation.next_step.ends_with(command));
+        assert_eq!(explain(failed("no such chart")).cause, "No such chart.");
+    }
+
+    #[test]
+    fn a_stuck_upgrade_is_in_the_way() {
+        let explanation = explain(json!({
+            "metadata": { "name": "web", "namespace": "shop" },
+            "status": "pending-upgrade",
+            "changed": "2026-01-01T00:00:00Z",
+            "revision": 4,
+            "deployed": 3,
+        }));
+        assert_eq!(
+            explanation.title,
+            "Helm started an upgrade and never finished it"
+        );
+        let command = "go back with: helm rollback web 3 -n shop";
+        assert!(explanation.next_step.ends_with(command));
+    }
 }
 
 #[cfg(test)]

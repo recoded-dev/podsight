@@ -126,11 +126,18 @@ impl ResourceKind {
 
     /// Whether someone added it to the cluster.
     pub fn is_custom(&self) -> bool {
-        !BUILT_IN.contains(&self.group.as_str())
+        *self != Self::release() && !BUILT_IN.contains(&self.group.as_str())
     }
 
     pub fn namespace() -> Self {
         Self::new("", "v1", "namespaces", "Namespace", false)
+    }
+
+    /// What Helm installed. Kubernetes doesn't have such a kind, but it is
+    /// something with a name in a namespace as well, so PodSight treats it as
+    /// one.
+    pub fn release() -> Self {
+        Self::new("helm.sh", "v1", "releases", "Release", true)
     }
 
     pub fn job() -> Self {
@@ -236,6 +243,13 @@ pub(crate) async fn discover(client: Client) -> Result<Vec<FoundKind>> {
     };
     // Events are in two groups. They are the same ones.
     kinds.retain(|it| it.kind.group != "events.k8s.io");
+    if kinds.iter().any(|it| it.kind.key() == "secrets") {
+        kinds.push(FoundKind {
+            kind: ResourceKind::release(),
+            // Those are for Helm itself.
+            actions: Vec::new(),
+        });
+    }
     kinds.sort_by(|a, b| (&a.kind.name, &a.kind.group).cmp(&(&b.kind.name, &b.kind.group)));
     Ok(kinds)
 }

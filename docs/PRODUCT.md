@@ -24,6 +24,7 @@ Developers who deploy to Kubernetes but don't run it full time. They know what a
 - Live lists of workloads, networking, config and custom resources
 - Details with events, YAML and logs
 - Forwarding ports to your own computer
+- What Helm installed, and why an upgrade failed
 - Plain-language explanations of common pod failures
 - Restart, scale, delete and edit, with confirmation
 
@@ -31,7 +32,7 @@ Developers who deploy to Kubernetes but don't run it full time. They know what a
 
 - Installing or managing clusters
 - Metrics dashboards and alerting
-- Helm and GitOps
+- Upgrades and rollbacks with Helm, and GitOps
 - A plugin system
 - Web or mobile versions
 - AI features

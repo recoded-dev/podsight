@@ -14,8 +14,8 @@ use gpui_kit::{
     prelude::*,
 };
 use podsight_core::{
-    Container, Content, Health, PodDetails, PodEvent, PodFilter, PodRow, PodUsage, ResourceDetails,
-    ResourceKind, ResourceRow, Watch, WatchState, WatchedList, newest_first,
+    Container, Content, Health, Manifest, PodDetails, PodEvent, PodFilter, PodRow, PodUsage,
+    ResourceDetails, ResourceKind, ResourceRow, Watch, WatchState, WatchedList, newest_first,
 };
 
 use crate::{
@@ -33,6 +33,8 @@ use crate::{
 pub(crate) enum Page {
     Overview,
     Logs,
+    /// What someone gave to Helm.
+    Values,
     Yaml,
 }
 
@@ -43,6 +45,8 @@ impl Page {
             &[Self::Overview, Self::Logs]
         } else if about.resource.kind == ResourceKind::pod() || about.resource.kind.is_workload() {
             &[Self::Overview, Self::Logs, Self::Yaml]
+        } else if about.resource.kind == ResourceKind::release() {
+            &[Self::Overview, Self::Values, Self::Yaml]
         } else {
             &[Self::Overview, Self::Yaml]
         }
@@ -52,6 +56,7 @@ impl Page {
         match self {
             Self::Overview => "Overview",
             Self::Logs => "Logs",
+            Self::Values => "Values",
             Self::Yaml => "YAML",
         }
     }
@@ -83,6 +88,7 @@ pub struct DetailsView {
     page: Page,
     /// Loaded when the user first opens them. They stay current after that.
     pub(crate) logs: Option<Entity<LogView>>,
+    values: Option<Yaml>,
     yaml: Option<Yaml>,
     scroll: ScrollHandle,
     focus: FocusHandle,
@@ -225,6 +231,7 @@ impl DetailsView {
             },
             page: Page::Overview,
             logs: None,
+            values: None,
             yaml: None,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
@@ -258,7 +265,10 @@ impl DetailsView {
             logs.read(cx).resume();
         }
         if let Some(details) = details {
-            self.watch_events(details.uid(), cx);
+            // Kubernetes knows nothing about releases.
+            if self.about.resource.kind != ResourceKind::release() {
+                self.watch_events(details.uid(), cx);
+            }
             self.update_logs(&details, window, cx);
             if let Details::Other(other) = &details {
                 self.watch_pods(other.pods.as_ref(), cx);
@@ -333,12 +343,18 @@ impl DetailsView {
 
     /// Starts to search in the page on screen. Returns whether that is possible.
     pub fn search(&mut self, cx: &mut Context<Self>) -> bool {
-        match (self.page, &self.logs, &self.yaml) {
-            (Page::Logs, Some(logs), _) => logs.update(cx, LogView::search),
-            (Page::Yaml, _, Some(yaml)) => yaml.view.update(cx, YamlView::search),
-            _ => return false,
-        }
-        true
+        let yaml = match self.page {
+            Page::Overview => return false,
+            Page::Logs => {
+                let logs = self.logs.as_ref();
+                return logs.map(|it| it.update(cx, LogView::search)).is_some();
+            }
+            Page::Values => &self.values,
+            Page::Yaml => &self.yaml,
+        };
+        let yaml = yaml.as_ref();
+        yaml.map(|it| it.view.update(cx, YamlView::search))
+            .is_some()
     }
 
     /// Returns whether there are logs on screen.
@@ -361,23 +377,34 @@ impl DetailsView {
                 self.update_logs(details, window, cx);
             }
         }
-        if self.page == Page::Yaml && self.yaml.is_none() {
-            let (backend, cluster) = (self.shared.backend.clone(), self.shared.cluster.clone());
-            let actions = Actions::new(backend, cluster, self.shared.kinds.clone());
-            let view = cx.new(|cx| YamlView::new(actions, &self.about.resource, window, cx));
-            self.yaml = Some(Yaml {
-                _subscriptions: [
-                    cx.subscribe(&view, |_, _, _: &WantsEdit, cx| cx.emit(WantsEdit)),
-                    // The arrows depend on whether there are changes.
-                    cx.observe(&view, |_, _, cx| cx.notify()),
-                ],
-                view,
-            });
+        let (backend, cluster) = (&self.shared.backend, &self.shared.cluster);
+        let about = &self.about.resource;
+        if self.page == Page::Values && self.values.is_none() {
+            let values = backend.watch_values(cluster, about);
+            self.values = Some(self.yaml(values, window, cx));
+        } else if self.page == Page::Yaml && self.yaml.is_none() {
+            let manifests = backend.watch_manifest(cluster, about);
+            self.yaml = Some(self.yaml(manifests, window, cx));
         }
         // What had the focus may be gone, and then shortcuts stop working. The
         // focus also decides what the shortcut to search is about.
         self.focus.focus(window, cx);
         cx.notify();
+    }
+
+    fn yaml(&self, watch: Watch<Manifest>, window: &mut Window, cx: &mut Context<Self>) -> Yaml {
+        let (backend, cluster) = (self.shared.backend.clone(), self.shared.cluster.clone());
+        let actions = Actions::new(backend, cluster, self.shared.kinds.clone());
+        let about = &self.about.resource;
+        let view = cx.new(|cx| YamlView::new(actions, about, watch, window, cx));
+        Yaml {
+            _subscriptions: [
+                cx.subscribe(&view, |_, _, _: &WantsEdit, cx| cx.emit(WantsEdit)),
+                // The arrows depend on whether there are changes.
+                cx.observe(&view, |_, _, cx| cx.notify()),
+            ],
+            view,
+        }
     }
 
     /// Tells the logs whose they are.
@@ -648,6 +675,7 @@ impl Render for DetailsView {
         let page = match self.page {
             Page::Overview => None,
             Page::Logs => self.logs.clone().map(AnyView::from),
+            Page::Values => self.values.as_ref().map(|it| it.view.clone().into()),
             Page::Yaml => self.yaml.as_ref().map(|it| it.view.clone().into()),
         };
         let page = match page {

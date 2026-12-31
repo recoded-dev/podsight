@@ -13,7 +13,9 @@ use gpui_kit::{
     div,
     prelude::*,
 };
-use podsight_core::{Action, Edit, Manifest, ResourceRef, Subject, WatchState};
+use podsight_core::{
+    Action, Edit, Manifest, ResourceKind, ResourceRef, Subject, Watch, WatchState,
+};
 
 use crate::{
     actions::Actions,
@@ -72,11 +74,11 @@ impl YamlView {
     pub fn new(
         actions: Actions,
         about: &ResourceRef,
+        mut manifests: Watch<Manifest>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let editor = cx.new(|cx| read_only_editor(window, cx).language("yaml").folding(true));
-        let mut manifests = actions.backend.watch_manifest(&actions.cluster, about);
         Self {
             actions,
             about: about.clone(),
@@ -329,6 +331,8 @@ impl YamlView {
             .label(label)
             .tooltip(if self.is_secret {
                 "The values of a Secret, as Kubernetes stores them: in base64"
+            } else if self.about.kind == ResourceKind::release() {
+                "They can hold passwords"
             } else {
                 "Environment variables can hold passwords"
             })

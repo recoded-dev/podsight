@@ -4,7 +4,7 @@
 use podsight_core::ResourceKind;
 
 /// By [`ResourceKind::key`], in the order of the sidebar.
-const GROUPS: [(&str, &[&str]); 4] = [
+const GROUPS: [(&str, &[&str]); 5] = [
     (
         "Workloads",
         &[
@@ -36,6 +36,7 @@ const GROUPS: [(&str, &[&str]); 4] = [
             "serviceaccounts",
         ],
     ),
+    ("Helm", &["releases.helm.sh"]),
     (
         "Cluster",
         &[

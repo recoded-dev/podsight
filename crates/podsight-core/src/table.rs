@@ -62,12 +62,35 @@ impl TableRow {
     }
 }
 
+/// Limits a list to some of the resources.
+#[derive(Clone, Default)]
+pub(crate) struct Selector {
+    fields: Option<String>,
+    labels: Option<String>,
+}
+
+impl Selector {
+    pub fn fields(fields: String) -> Self {
+        Self {
+            fields: Some(fields),
+            labels: None,
+        }
+    }
+
+    pub fn labels(labels: String) -> Self {
+        Self {
+            fields: None,
+            labels: Some(labels),
+        }
+    }
+}
+
 /// Lists everything and then follows changes, like kube-rs' own `watcher`. Ends
 /// with the first error.
 pub(crate) fn follow(
     client: Client,
     path: String,
-    selector: Option<String>,
+    selector: Selector,
     with_objects: bool,
 ) -> impl Stream<Item = Result<Event<TableRow>>> + Send + 'static {
     let follower = Follower {
@@ -91,7 +114,7 @@ pub(crate) fn follow(
 struct Follower {
     client: Client,
     request: Request,
-    selector: Option<String>,
+    selector: Selector,
     with_objects: bool,
     columns: Arc<[TableColumn]>,
     /// Which of the server's cells belong to `columns`.
@@ -146,7 +169,8 @@ impl Follower {
     /// Gets the next page of the list.
     async fn list(&mut self) -> Result<()> {
         let params = ListParams {
-            field_selector: self.selector.clone(),
+            field_selector: self.selector.fields.clone(),
+            label_selector: self.selector.labels.clone(),
             limit: Some(PAGE),
             continue_token: self.next_page.take(),
             ..ListParams::default()
@@ -174,7 +198,8 @@ impl Follower {
 
     async fn watch(&mut self, version: &str) -> Result<Lines> {
         let mut params = WatchParams::default().timeout(WATCH_SECONDS);
-        params.field_selector.clone_from(&self.selector);
+        params.field_selector.clone_from(&self.selector.fields);
+        params.label_selector.clone_from(&self.selector.labels);
         let mut request = as_table!(self.request.watch(&params, version), self.with_objects);
         // From version 1.37 on, Kubernetes compresses every event by itself,
         // and the client can only read the first one of those.
