@@ -64,7 +64,7 @@ async fn a_release_and_what_it_made_lead_to_each_other(cx: &mut TestAppContext) 
     let (_server, window) = start(cx).await;
     assert_eq!(label(cx, window, ("resource", 0_usize)), "Service web");
     click(cx, window, "link-Service-web");
-    wait_for_label(cx, window, ("link", 0_usize), "Release web");
+    wait_for_label(cx, window, ("link", 0_usize), "web");
     click(cx, window, "link-Release-web");
     wait_for_label(cx, window, "details-status", "Failed");
 }
@@ -91,6 +91,12 @@ async fn a_badge_marks_what_helm_made(cx: &mut TestAppContext) {
     wait_for_label(cx, window, "helm", badge);
     click(cx, window, "helm");
     wait_for_label(cx, window, "details-status", "Failed");
+    // A tab has the same header.
+    press(cx, window, &["secondary-["]);
+    wait_for_label(cx, window, "helm", badge);
+    click(cx, window, "open-in-tab");
+    wait_for_label(cx, window, "details-of", "web");
+    wait_for_label(cx, window, "helm", badge);
 }
 
 #[gpui_kit::test]

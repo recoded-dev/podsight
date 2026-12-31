@@ -70,6 +70,9 @@ impl DetailsView {
                             .child(text("value", value));
                         fact(name, value, cx)
                     }))
+                    .children(row.release.as_ref().map(|release| {
+                        self.link_fact("Helm release", std::slice::from_ref(release), cx)
+                    }))
                     .when(!details.makers.is_empty(), |facts| {
                         facts.child(self.link_fact("Created by", &details.makers, cx))
                     })

@@ -90,6 +90,7 @@ impl DetailsView {
                 "Node",
                 pod.node.iter().map(|node| Link::node(node)).collect(),
             ),
+            ("Helm release", pod.release.iter().cloned().collect()),
             ("Created by", details.makers.clone()),
             ("Uses", details.needs.clone()),
         ];

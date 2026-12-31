@@ -62,7 +62,7 @@ impl DetailsView {
     pub(crate) fn link_fact(&self, title: &'static str, links: &[Link], cx: &Context<Self>) -> Div {
         let kinds = self.shared.kinds.read(cx);
         let links = links.iter().enumerate().map(|(place, to)| {
-            let label = if title == to.kind {
+            let label = if title == to.kind || title == "Helm release" {
                 to.name.clone()
             } else {
                 format!("{} {}", to.kind, to.name)

@@ -71,7 +71,7 @@ pub(crate) fn makers(object: &Value) -> Vec<Link> {
     let text = |path: &str| object.pointer(path).and_then(Value::as_str);
     let namespace = text("/metadata/namespace").unwrap_or_default();
     let owner = controller(object).and_then(|owner| Link::read(owner, namespace));
-    owner.or_else(|| release(object)).into_iter().collect()
+    owner.into_iter().collect()
 }
 
 /// The one that decides over it. There is at most one.
@@ -120,7 +120,7 @@ pub(crate) fn makers_of_pod(pod: &Pod) -> Vec<Link> {
     let namespace = pod.metadata.namespace.as_deref().unwrap_or_default();
     let mut owners = pod.metadata.owner_references.iter().flatten();
     let Some(owner) = owners.find(|owner| owner.controller == Some(true)) else {
-        return release_of_pod(pod).into_iter().collect();
+        return Vec::new();
     };
     let owner = Link::new(&owner.api_version, &owner.kind, namespace, &owner.name);
     let labels = pod.metadata.labels.as_ref();
@@ -290,7 +290,7 @@ mod tests {
         };
         let made = object(json!({}));
         check(&made, &["Release web"]);
-        assert_eq!(shown(&makers(&made)), ["Release web"]);
+        assert_eq!(shown(&makers(&made)), [""; 0]);
         assert_eq!(release(&made).expect("a release").namespace, "tools");
         // A ReplicaSet has the annotations of its Deployment.
         let owner = json!({
